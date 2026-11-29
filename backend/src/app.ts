@@ -87,7 +87,14 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
 
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cookie);
-  await app.register(cors, { origin: env.CORS_ORIGINS, credentials: true });
+  await app.register(cors, {
+    origin: env.CORS_ORIGINS,
+    credentials: true,
+    // The plugin's default is GET, HEAD and POST only; the admin panel also edits and deletes.
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    // Lets the panel read the file name of a downloaded report.
+    exposedHeaders: ['content-disposition'],
+  });
   await app.register(rateLimit, {
     max: 300,
     timeWindow: '1 minute',

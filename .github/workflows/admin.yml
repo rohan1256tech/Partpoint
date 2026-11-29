@@ -53,3 +53,33 @@ jobs:
           name: admin-dist-${{ github.sha }}
           path: admin/dist
           retention-days: 14
+
+  deploy:
+    needs: check
+    # Set the repository variable ADMIN_DEPLOY_ENABLED=true once the Cloudflare Pages project
+    # and its secrets exist.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ADMIN_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Check the API address was set for the build
+        working-directory: .
+        env:
+          ADMIN_API_URL: ${{ vars.ADMIN_API_URL }}
+        run: |
+          case "$ADMIN_API_URL" in
+            https://*) ;;
+            *) echo "::error::Set the repository variable ADMIN_API_URL, e.g. https://api.example.in"; exit 1 ;;
+          esac
+      - name: Download the tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: admin-dist-${{ github.sha }}
+          path: dist
+      - name: Publish to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ vars.ADMIN_PAGES_PROJECT }} --branch=main
