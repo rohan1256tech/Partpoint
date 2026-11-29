@@ -43,7 +43,14 @@ export class SessionService {
     return new Date(Date.now() + this.refreshTtlDays * DAY_MS);
   }
 
-  async create(user: { id: string; role: Role }, ctx: SessionContext, opts: { mfa?: boolean } = {}): Promise<TokenPair> {
+  async create(user: { id: string; role: Role }, ctx: SessionContext, opts: { mfa?: boolean; needsApproval?: boolean } = {}): Promise<TokenPair> {
+    if (opts.needsApproval) {
+      // Trying again on the same device replaces its earlier request. Other devices are untouched.
+      await this.db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.userId, user.id), eq(sessions.deviceId, ctx.deviceId), isNull(sessions.approvedAt), isNull(sessions.revokedAt)));
+    }
     const sessionId = crypto.randomUUID();
     const refreshToken = `${sessionId}.${randomToken()}`;
     await this.db.insert(sessions).values({
@@ -54,6 +61,7 @@ export class SessionService {
       tokenHash: this.hash(refreshToken),
       expiresAt: this.expiry(),
       lastUsedAt: new Date(),
+      approvedAt: opts.needsApproval ? null : new Date(),
       mfaAt: opts.mfa ? new Date() : null,
       userAgent: ctx.userAgent ?? null,
       ip: ctx.ip ?? null,

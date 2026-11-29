@@ -15,6 +15,12 @@ export const phoneSchema = z
 
 export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email('Enter a valid email address'));
 export const passwordSchema = z.string().min(8, 'Use at least 8 characters').max(128);
+/** A user ID starts with a letter, so it can never be confused with a mobile number. */
+export const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z][a-z0-9._]{3,29}$/, 'User ID: 4 to 30 letters, numbers, dots or underscores, starting with a letter');
 export const otpCodeSchema = z.string().regex(/^\d{6}$/, 'Enter the 6-digit code');
 export const appSchema = z.enum(['partpoint', 'delivery', 'admin']);
 export const deviceIdSchema = z.string().trim().min(8).max(128);
@@ -73,6 +79,22 @@ export const registerEmailBody = z.object({
   password: passwordSchema,
   phone: phoneSchema.optional(),
   ...signupCommon,
+});
+
+const mobileApp = z.enum(['partpoint', 'delivery']);
+export const registerPasswordBody = z.object({
+  phone: phoneSchema,
+  username: usernameSchema,
+  password: passwordSchema,
+  ...signupCommon,
+  app: mobileApp,
+});
+/** `login` is a user ID or a mobile number. */
+export const passwordLoginBody = z.object({
+  login: z.string().trim().min(1).max(60),
+  password: z.string().min(1).max(128),
+  app: mobileApp,
+  deviceId: deviceIdSchema,
 });
 
 export const emailOnlyBody = z.object({ email: emailSchema });

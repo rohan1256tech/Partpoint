@@ -108,7 +108,7 @@ export function UsersPage() {
         <Loader />
       ) : users.length === 0 ? (
         <EmptyState icon={IconUsers} title={q ? 'No one matches your search' : 'No accounts here'}>
-          {q ? 'Try a different name, shop, phone number or email.' : 'New retailers, wholesalers and riders appear under Pending as soon as they sign up in the apps.'}
+          {q ? 'Try a different name, shop, phone number or email.' : 'New accounts and new sign-ins appear under Pending as soon as they are requested in the apps.'}
         </EmptyState>
       ) : (
         <Table highlightOnHover verticalSpacing="xs">
@@ -137,7 +137,14 @@ export function UsersPage() {
                 <Table.Td>{humanize(u.role)}</Table.Td>
                 <Table.Td>{u.phone ?? u.email}</Table.Td>
                 <Table.Td>
-                  <StatusBadge status={u.status} />
+                  <Group gap={6}>
+                    <StatusBadge status={u.status} />
+                    {u.loginPending && (
+                      <Badge color="orange" variant="filled">
+                        New sign-in
+                      </Badge>
+                    )}
+                  </Group>
                 </Table.Td>
                 <Table.Td>{date(u.createdAt)}</Table.Td>
               </Table.Tr>
@@ -151,7 +158,7 @@ export function UsersPage() {
         </Button>
       )}
 
-      <UserDrawer userId={openId} onClose={() => setOpenId(null)} />
+      <UserDrawer key={openId ?? 'closed'} userId={openId} onClose={() => setOpenId(null)} />
     </Stack>
   );
 }
@@ -178,6 +185,38 @@ function UserDrawer({ userId, onClose }: { userId: string | null; onClose: () =>
     onError: (err) => notifications.show({ color: 'red', message: errorMessage(err) }),
   });
 
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['users'] });
+    void qc.invalidateQueries({ queryKey: ['dashboard'] });
+  };
+  const decide = useMutation({
+    mutationFn: ({ id, kind }: { id: string; kind: 'approve' | 'reject' }) =>
+      api.post<UserWithProfile>(`/v1/admin/users/${userId}/logins/${id}/${kind}`, {}),
+    onSuccess: (next, { kind }) => {
+      notifications.show({ color: 'green', message: kind === 'approve' ? 'Sign-in approved. Other devices are signed out.' : 'Sign-in rejected' });
+      qc.setQueryData(['user', userId], next);
+      refresh();
+    },
+    onError: (err) => {
+      notifications.show({ color: 'red', message: errorMessage(err) });
+      void detail.refetch();
+    },
+  });
+
+  // Shown once, and only held here until the drawer closes.
+  const [tempPassword, setTempPassword] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const reset = useMutation({
+    mutationFn: () => api.post<{ password: string }>(`/v1/admin/users/${userId}/reset-password`, {}),
+    onSuccess: (r) => {
+      setTempPassword(r.password);
+      setConfirmReset(false);
+      void detail.refetch();
+      refresh();
+    },
+    onError: (err) => notifications.show({ color: 'red', message: errorMessage(err) }),
+  });
+
   const u = detail.data;
   return (
     <Drawer opened={!!userId} onClose={onClose} position="right" size="md" title={u?.name ?? 'User'}>
@@ -193,7 +232,9 @@ function UserDrawer({ userId, onClose }: { userId: string | null; onClose: () =>
           </Group>
           <Table fz="sm" verticalSpacing={4}>
             <Table.Tbody>
-              <Row label="Phone" value={u.phone} />
+              <Row label="User ID" value={u.username ?? null} />
+              <Row label="Phone (not checked by SMS)" value={u.phone} />
+              <Row label="Signed in since" value={u.activeSince ? dateTime(u.activeSince) : 'Not signed in'} />
               <Row label="Email" value={u.email ? `${u.email}${u.emailVerified ? '' : ' (not verified)'}` : null} />
               <Row label="Joined" value={dateTime(u.createdAt)} />
               {u.statusReason && <Row label="Status reason" value={u.statusReason} />}
@@ -202,6 +243,56 @@ function UserDrawer({ userId, onClose }: { userId: string | null; onClose: () =>
               ))}
             </Table.Tbody>
           </Table>
+
+          {u.status === 'approved' && (u.loginRequests ?? []).length > 0 && (
+            <Alert color="orange" title="Sign-in waiting for approval">
+              <Text size="sm" mb="sm">
+                Call the user on their saved number before approving. Approving signs out their other device.
+              </Text>
+              {(u.loginRequests ?? []).map((r) => (
+                <Stack key={r.id} gap={6} mb="sm">
+                  <Text size="sm">
+                    {dateTime(r.createdAt)} · {r.ip ?? 'Unknown address'} · {r.userAgent ?? 'Unknown device'}
+                  </Text>
+                  <Group gap="xs">
+                    <Button size="xs" color="green" loading={decide.isPending} onClick={() => decide.mutate({ id: r.id, kind: 'approve' })}>
+                      Approve sign-in
+                    </Button>
+                    <Button size="xs" color="red" variant="light" loading={decide.isPending} onClick={() => decide.mutate({ id: r.id, kind: 'reject' })}>
+                      Reject
+                    </Button>
+                  </Group>
+                </Stack>
+              ))}
+            </Alert>
+          )}
+
+          {tempPassword ? (
+            <Alert color="blue" title="Temporary password (shown only once)">
+              <Text ff="monospace" fw={700} fz="lg">
+                {tempPassword}
+              </Text>
+              <Text size="sm">Tell only the user. Their next sign-in also needs your approval.</Text>
+            </Alert>
+          ) : confirmReset ? (
+            <Alert color="orange" title="Reset this password?">
+              <Text size="sm" mb="sm">
+                The user is signed out everywhere. Call them on their saved number first to check the request is genuine.
+              </Text>
+              <Group gap="xs">
+                <Button size="xs" color="orange" loading={reset.isPending} onClick={() => reset.mutate()}>
+                  Reset password
+                </Button>
+                <Button size="xs" variant="default" onClick={() => setConfirmReset(false)}>
+                  Cancel
+                </Button>
+              </Group>
+            </Alert>
+          ) : (
+            <Button variant="default" onClick={() => setConfirmReset(true)}>
+              Reset password
+            </Button>
+          )}
 
           {u.status !== 'approved' && (
             <Button color="green" onClick={() => action.mutate({ kind: 'approve' })} loading={action.isPending}>

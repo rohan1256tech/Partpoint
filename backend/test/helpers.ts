@@ -55,6 +55,8 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     OTP_SECRET: 'test-otp-secret-000000000000000000000000000',
     DEMO_PHONES: DEMO_PHONE,
     DEMO_OTP,
+    // Most tests sign in with codes; password-login.test.ts covers the live setting (off).
+    ALLOW_CODE_LOGIN: 'true',
     ...overrides,
   });
 }

@@ -40,9 +40,8 @@ import `in`.partpoint.core.auth.AuthRepository
 import `in`.partpoint.core.auth.PhoneNumber
 import `in`.partpoint.core.auth.SignupProfile
 import `in`.partpoint.core.auth.ui.ConsentText
-import `in`.partpoint.core.auth.ui.EmailField
-import `in`.partpoint.core.auth.ui.PasswordField
-import `in`.partpoint.core.auth.ui.looksLikeEmail
+import `in`.partpoint.core.auth.ui.CredentialFields
+import `in`.partpoint.core.auth.ui.credentialsValid
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.ui.ChoiceCard
 import `in`.partpoint.core.ui.ErrorText
@@ -59,19 +58,16 @@ private val GSTIN = Regex("^\\d{2}[A-Z]{5}\\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 private val PINCODE = Regex("^[1-9]\\d{5}$")
 
 /**
- * New account: who you are, your business, and consent to the privacy policy. Either after a
- * verified phone ([registrationToken]) or with email and password, verified by an emailed code.
+ * New account: sign-in details, who you are, your business, and consent to the privacy policy.
+ * An admin approves the account.
  */
 @Composable
 fun SignupScreen(
-    phone: String?,
-    registrationToken: String?,
     onBack: () -> Unit,
-    onEmailCodeSent: (email: String) -> Unit,
     vm: SignupViewModel = hiltViewModel(),
 ) {
-    val byEmail = registrationToken == null
-    var email by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var wholesaler by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -88,7 +84,7 @@ fun SignupScreen(
 
     val gstinOk = gstin.isBlank() || GSTIN.matches(gstin.trim().uppercase())
     val addressOk = !wholesaler || (address.isNotBlank() && city.isNotBlank() && state.isNotBlank() && PINCODE.matches(pincode))
-    val credentialsOk = !byEmail || (looksLikeEmail(email) && password.length >= 8)
+    val credentialsOk = credentialsValid(phone, username, password)
     val valid = name.isNotBlank() && business.isNotBlank() && gstinOk && addressOk && consent && credentialsOk
 
     fun submit() {
@@ -104,16 +100,12 @@ fun SignupScreen(
         } else {
             SignupProfile.Retailer(shopName = business.trim(), gstin = gstin.trim().uppercase().ifEmpty { null })
         }
+        val phoneE164 = PhoneNumber.normalize(phone) ?: return
         scope.launch {
             busy = true
             error = null
             try {
-                if (registrationToken != null) {
-                    vm.auth.register(registrationToken, name.trim(), profile, email = null)
-                } else {
-                    vm.auth.registerWithEmail(email, password, name.trim(), profile)
-                    onEmailCodeSent(email.trim())
-                }
+                vm.auth.registerWithPassword(phoneE164, username, password, name.trim(), profile)
             } catch (e: ApiException) {
                 error = e.message
             } finally {
@@ -130,18 +122,14 @@ fun SignupScreen(
             SignupHeader(
                 title = "Create your account",
                 subtitle = "Tell us about your business. We check every account before it goes live.",
-                verifiedPhone = phone?.let { "+91 ${PhoneNumber.display(it)}" },
             )
             FormSection("I want to")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ChoiceCard("Buy parts", "Retail shop or repair centre", Icons.Outlined.Storefront, !wholesaler, { wholesaler = false }, Modifier.weight(1f))
                 ChoiceCard("Sell parts", "Wholesaler or distributor", Icons.Outlined.Warehouse, wholesaler, { wholesaler = true }, Modifier.weight(1f))
             }
-            if (byEmail) {
-                FormSection("Sign-in details")
-                EmailField(email, { email = it })
-                PasswordField("Choose a password", password, { password = it }, newPassword = true)
-            }
+            FormSection("Sign-in details")
+            CredentialFields(phone, { phone = it }, username, { username = it }, password, { password = it })
 
             FormSection("About you")
             Field("Your name", name, { name = it }, capitalize = KeyboardCapitalization.Words)

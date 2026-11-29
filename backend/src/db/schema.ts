@@ -85,6 +85,7 @@ export const users = pgTable(
     name: text().notNull(),
     phone: text(), // E.164, e.g. +919876543210
     email: text(), // stored lower-cased
+    username: text(), // the "user ID" people sign in with; stored lower-cased
     passwordHash: text(),
     phoneVerifiedAt: timestamp({ withTimezone: true }),
     emailVerifiedAt: timestamp({ withTimezone: true }),
@@ -106,6 +107,7 @@ export const users = pgTable(
   (t) => [
     uniqueIndex('users_phone_uq').on(t.phone),
     uniqueIndex('users_email_uq').on(t.email),
+    uniqueIndex('users_username_uq').on(t.username),
     index('users_role_status_idx').on(t.role, t.status),
     // Every live account needs a way to sign in; deleted accounts have their contact details erased.
     check('users_contact_ck', sql`${t.deletedAt} IS NOT NULL OR ${t.phone} IS NOT NULL OR ${t.email} IS NOT NULL`),
@@ -192,6 +194,8 @@ export const sessions = pgTable(
     tokenHash: text().notNull(),
     expiresAt: timestamp({ withTimezone: true }).notNull(),
     revokedAt: timestamp({ withTimezone: true }),
+    /** When this sign-in was allowed. Null: a password sign-in waiting for an admin. */
+    approvedAt: timestamp({ withTimezone: true }),
     /** When this session passed a second factor (admin TOTP). */
     mfaAt: timestamp({ withTimezone: true }),
     lastUsedAt: timestamp({ withTimezone: true }),

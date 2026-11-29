@@ -13,12 +13,16 @@ interface Deps {
 export const meRoutes: FastifyPluginAsync<Deps> = async (app, { users, authenticate }) => {
   // Pending users may see their own profile (to show "awaiting approval"), and an admin who has
   // not set up 2FA yet may too: the panel needs it to show the 2FA setup screen.
-  app.get('/me', { preHandler: authenticate({ allowPending: true, allowWithoutMfa: true }) }, async (req) => {
-    return users.getWithProfile(currentUser(req).id);
+  app.get('/me', { preHandler: authenticate({ allowPending: true, allowWithoutMfa: true, allowUnapprovedLogin: true }) }, async (req) => {
+    const { id, loginPending } = currentUser(req);
+    const me = await users.getWithProfile(id);
+    // Until this login is approved, show only the name.
+    return loginPending ? { ...me, status: 'pending', phone: null, email: null, profile: null, loginPending } : { ...me, loginPending };
   });
 };
 
 const idParams = z.object({ id: z.uuid() });
+const loginParams = z.object({ id: z.uuid(), sessionId: z.uuid() });
 const listQuery = z.object({
   status: z.enum(['pending', 'approved', 'blocked']).optional(),
   role: z.enum(['retailer', 'wholesaler', 'delivery']).optional(),
@@ -35,17 +39,34 @@ export const adminUserRoutes: FastifyPluginAsync<Deps> = async (app, { users, au
 
   app.get('/', async (req) => users.list(parse(listQuery, req.query)));
 
-  app.get('/:id', async (req) => users.getWithProfile(parse(idParams, req.params).id));
+  app.get('/:id', async (req) => users.getForAdmin(parse(idParams, req.params).id));
 
   app.post('/:id/approve', async (req) => {
     const { id } = parse(idParams, req.params);
     const { reason } = parse(optionalReasonBody, req.body ?? {});
-    return users.setStatus(currentUser(req).id, id, 'approved', reason ?? null, req.ip);
+    return users.setStatus(currentUser(req).id, id, 'approved', reason ?? null, req.ip).then((u) => users.getForAdmin(u.id));
+  });
+
+  app.post('/:id/logins/:sessionId/approve', async (req) => {
+    const { id, sessionId } = parse(loginParams, req.params);
+    return users.decideLogin(currentUser(req).id, id, sessionId, true, req.ip);
+  });
+
+  app.post('/:id/logins/:sessionId/reject', async (req) => {
+    const { id, sessionId } = parse(loginParams, req.params);
+    return users.decideLogin(currentUser(req).id, id, sessionId, false, req.ip);
+  });
+
+  /** Returns a new temporary password once; it is stored only as a hash. */
+  app.post('/:id/reset-password', async (req, reply) => {
+    const { id } = parse(idParams, req.params);
+    void reply.header('cache-control', 'no-store');
+    return { password: await users.resetPassword(currentUser(req).id, id, req.ip) };
   });
 
   app.post('/:id/block', async (req) => {
     const { id } = parse(idParams, req.params);
     const { reason } = parse(reasonBody, req.body);
-    return users.setStatus(currentUser(req).id, id, 'blocked', reason, req.ip);
+    return users.setStatus(currentUser(req).id, id, 'blocked', reason, req.ip).then((u) => users.getForAdmin(u.id));
   });
 };

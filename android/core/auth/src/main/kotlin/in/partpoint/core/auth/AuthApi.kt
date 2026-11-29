@@ -22,6 +22,8 @@ data class Me(
     val phone: String? = null,
     val email: String? = null,
     val statusReason: String? = null,
+    /** The account is approved, but this sign-in is waiting for an admin. */
+    val loginPending: Boolean = false,
 ) {
     val isApproved get() = status == "approved"
 }
@@ -112,7 +114,31 @@ data class PushTokenBody(val token: String)
 @Serializable
 data class DeleteAccountBody(val confirm: Boolean = true, val reason: String? = null)
 
+/** `login` is a user ID or a mobile number. */
+@Serializable
+data class PasswordLogin(val login: String, val password: String, val app: String, val deviceId: String)
+
+@Serializable
+data class RegisterPassword(
+    val phone: String,
+    val username: String,
+    val password: String,
+    val name: String,
+    val consent: Boolean,
+    val profile: SignupProfile,
+    val app: String,
+    val deviceId: String,
+)
+
 interface AuthApi {
+    @Headers("${AuthInterceptor.NO_AUTH}: 1")
+    @POST("v1/auth/login/password")
+    suspend fun loginPassword(@Body body: PasswordLogin): RegisterResult
+
+    @Headers("${AuthInterceptor.NO_AUTH}: 1")
+    @POST("v1/auth/register/password")
+    suspend fun registerPassword(@Body body: RegisterPassword): RegisterResult
+
     @Headers("${AuthInterceptor.NO_AUTH}: 1")
     @POST("v1/auth/otp/request")
     suspend fun requestOtp(@Body body: OtpRequest)
