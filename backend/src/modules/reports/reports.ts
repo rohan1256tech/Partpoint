@@ -43,7 +43,8 @@ export class ReportsService {
 
     const [[users], [orders], byStatus, series, topWholesalers, topProducts, [moderation], [unpaid]] = await Promise.all([
       one<{ pending: number; retailers: number; wholesalers: number; delivery: number }>(sql`
-        SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
+        SELECT count(*) FILTER (WHERE status = 'pending' OR (status = 'approved' AND EXISTS (SELECT 1 FROM sessions ps
+                 WHERE ps.user_id = users.id AND ps.approved_at IS NULL AND ps.revoked_at IS NULL AND ps.expires_at > now())))::int AS pending,
                count(*) FILTER (WHERE role = 'retailer' AND status = 'approved')::int AS retailers,
                count(*) FILTER (WHERE role = 'wholesaler' AND status = 'approved')::int AS wholesalers,
                count(*) FILTER (WHERE role = 'delivery' AND status = 'approved')::int AS delivery

@@ -87,40 +87,11 @@ private fun SignedOutFlow(notice: String?) {
                 LoginScreen(
                     appTitle = "Sakshay Connect",
                     tagline = "Mobile spare parts and accessories at wholesale prices, delivered to your shop.",
-                    onNeedsSignup = { phone, token -> nav.navigate(Signup(phone, token)) { launchSingleTop = true } },
-                    onUseEmail = { nav.navigate(EmailSignIn) { launchSingleTop = true } },
+                    onCreateAccount = { nav.navigate(Signup()) { launchSingleTop = true } },
                 )
             }
         }
-        composable<Signup> { entry ->
-            val args = entry.toRoute<Signup>()
-            SignupScreen(
-                phone = args.phone,
-                registrationToken = args.token,
-                onBack = { nav.popBackStack() },
-                onEmailCodeSent = { email -> nav.navigate(VerifyEmail(email)) { popUpTo(Login) } },
-            )
-        }
-        composable<EmailSignIn> {
-            androidx.compose.foundation.layout.Column {
-                EmailSignInScreen(
-                    onNeedsVerification = { nav.navigate(VerifyEmail(it)) },
-                    onForgot = { nav.navigate(ForgotPassword(it)) },
-                    onUsePhone = { nav.popBackStack() },
-                )
-                androidx.compose.material3.TextButton(onClick = { nav.navigate(Signup()) }, modifier = androidx.compose.ui.Modifier.padding(horizontal = 16.dp)) {
-                    Text("New to Sakshay Connect? Create an account with email")
-                }
-            }
-        }
-        composable<VerifyEmail> { e -> VerifyEmailScreen(e.toRoute<VerifyEmail>().email, onBack = { nav.popBackStack() }) }
-        composable<ForgotPassword> { e ->
-            ForgotPasswordScreen(
-                initialEmail = e.toRoute<ForgotPassword>().email,
-                onDone = { nav.popBackStack(EmailSignIn, inclusive = false) },
-                onBack = { nav.popBackStack() },
-            )
-        }
+        composable<Signup> { SignupScreen(onBack = { nav.popBackStack() }) }
     }
 }
 

@@ -157,6 +157,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
     auth,
     secureCookies: env.NODE_ENV === 'production',
     refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+    allowCodeLogin: env.ALLOW_CODE_LOGIN,
   });
   await app.register(meRoutes, { prefix: '/v1', users, authenticate });
   await app.register(adminUserRoutes, { prefix: '/v1/admin/users', users, authenticate });

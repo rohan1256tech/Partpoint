@@ -39,6 +39,8 @@ import `in`.partpoint.core.auth.Session
 import `in`.partpoint.core.auth.SignupProfile
 import `in`.partpoint.core.auth.ui.AccountActions
 import `in`.partpoint.core.auth.ui.ConsentText
+import `in`.partpoint.core.auth.ui.CredentialFields
+import `in`.partpoint.core.auth.ui.credentialsValid
 import `in`.partpoint.core.auth.ui.LoginScreen
 import `in`.partpoint.core.auth.ui.PendingApprovalScreen
 import `in`.partpoint.core.auth.ui.SessionViewModel
@@ -74,7 +76,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Serializable private data object Login
-@Serializable private data class Signup(val phone: String, val token: String)
+@Serializable private data object Signup
 
 @Composable
 private fun Root(vm: SessionViewModel = hiltViewModel()) {
@@ -96,14 +98,11 @@ private fun SignedOutFlow(notice: String?) {
                 LoginScreen(
                     appTitle = "Sakshay Connect Delivery",
                     tagline = "Deliver mobile parts and accessories to shops near you, and earn on every drop.",
-                    onNeedsSignup = { phone, token -> nav.navigate(Signup(phone, token)) { launchSingleTop = true } },
+                    onCreateAccount = { nav.navigate(Signup) { launchSingleTop = true } },
                 )
             }
         }
-        composable<Signup> { entry ->
-            val args = entry.toRoute<Signup>()
-            RiderSignupScreen(args.phone, args.token, onBack = { nav.popBackStack() })
-        }
+        composable<Signup> { RiderSignupScreen(onBack = { nav.popBackStack() }) }
     }
 }
 
@@ -111,8 +110,11 @@ private fun SignedOutFlow(notice: String?) {
 class RiderSignupViewModel @Inject constructor(val auth: AuthRepository) : ViewModel()
 
 @Composable
-private fun RiderSignupScreen(phone: String, token: String, onBack: () -> Unit, vm: RiderSignupViewModel = hiltViewModel()) {
+private fun RiderSignupScreen(onBack: () -> Unit, vm: RiderSignupViewModel = hiltViewModel()) {
     var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var vehicleType by remember { mutableStateOf("") }
     var vehicleNumber by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -123,8 +125,9 @@ private fun RiderSignupScreen(phone: String, token: String, onBack: () -> Unit, 
         SignupHeader(
             title = "Join as a delivery partner",
             subtitle = "Pick up packed orders from wholesalers and deliver them to shops near you.",
-            verifiedPhone = "+91 ${PhoneNumber.display(phone)}",
         )
+        FormSection("Sign-in details")
+        CredentialFields(phone, { phone = it }, username, { username = it }, password, { password = it })
         FormSection("About you")
         OutlinedTextField(name, { name = it }, label = { Text("Your name") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.fillMaxWidth())
@@ -139,16 +142,17 @@ private fun RiderSignupScreen(phone: String, token: String, onBack: () -> Unit, 
         )
         ConsentText(prefix = "By joining you agree to the Sakshay Connect ")
         ErrorText(error)
-        PrimaryButton("Join", enabled = name.isNotBlank(), loading = busy, onClick = {
+        PrimaryButton("Join", enabled = name.isNotBlank() && credentialsValid(phone, username, password), loading = busy, onClick = {
             scope.launch {
                 busy = true
                 error = null
                 try {
-                    vm.auth.register(
-                        token,
+                    vm.auth.registerWithPassword(
+                        requireNotNull(PhoneNumber.normalize(phone)), // checked by credentialsValid
+                        username,
+                        password,
                         name.trim(),
                         SignupProfile.Delivery(vehicleType.trim().ifEmpty { null }, vehicleNumber.trim().ifEmpty { null }),
-                        email = null,
                     )
                 } catch (e: ApiException) {
                     error = e.message

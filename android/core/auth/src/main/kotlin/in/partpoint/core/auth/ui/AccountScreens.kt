@@ -83,18 +83,18 @@ fun PendingApprovalScreen(me: Me, vm: SessionViewModel = hiltViewModel()) {
             `in`.partpoint.core.ui.BrandMark(size = 48.dp)
             Spacer(Modifier.height(12.dp))
             Text("Thanks, ${me.name.substringBefore(' ')}", style = MaterialTheme.typography.headlineSmall, color = androidx.compose.ui.graphics.Color.White)
-            Text("Your account is under review", style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+            Text(if (me.loginPending) "Waiting for sign-in approval" else "Your account is under review", style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Yellow)
         }
         Text(
-            "We check every new business account to keep the network safe. The app opens fully as soon as our team approves you, and you get a notification.",
+            if (me.loginPending) "Our team approves every sign-in to keep your account safe. Once this phone is approved, any other phone using your account is signed out." else "We check every new business account to keep the network safe. The app opens fully as soon as our team approves you, and you get a notification.",
             style = MaterialTheme.typography.bodyLarge,
         )
-        ApprovalStep(done = true, title = "Account created", body = "Your details have reached our team.")
-        ApprovalStep(done = false, title = "Review by Sakshay Connect", body = "We verify your business details.")
+        ApprovalStep(done = true, title = if (me.loginPending) "Password accepted" else "Account created", body = if (me.loginPending) "Your request has reached our team." else "Your details have reached our team.")
+        ApprovalStep(done = false, title = "Review by Sakshay Connect", body = if (me.loginPending) "We check it is really you." else "We verify your business details.")
         ApprovalStep(done = false, title = "Start using the app", body = "Shop, supply or deliver, depending on your account.")
         ErrorText(error)
         PrimaryButton("Check again", onClick = vm::reload, loading = busy)
-        AccountActions(vm)
+        AccountActions(vm, allowDelete = !me.loginPending)
     }
 }
 
@@ -115,15 +115,31 @@ private fun ApprovalStep(done: Boolean, title: String, body: String) {
 
 /** Sign out and in-app account deletion (Google Play requires the latter). */
 @Composable
-fun AccountActions(vm: SessionViewModel = hiltViewModel()) {
+fun AccountActions(vm: SessionViewModel = hiltViewModel(), allowDelete: Boolean = true) {
+    var confirmSignOut by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     val busy by vm.busy.collectAsStateWithLifecycle()
 
-    SecondaryButton(onClick = vm::signOut, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Sign out") }
+    SecondaryButton(onClick = { confirmSignOut = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Sign out") }
     PrivacyPolicyButton(Modifier.fillMaxWidth())
-    TextButton(onClick = { confirmDelete = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+    if (allowDelete) TextButton(onClick = { confirmDelete = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
         Text("Delete account", color = MaterialTheme.colorScheme.error)
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("To sign in again, even on this phone, our team will need to approve it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    vm.signOut()
+                }) { Text("Sign out") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Stay signed in") } },
+        )
     }
 
     if (confirmDelete) {

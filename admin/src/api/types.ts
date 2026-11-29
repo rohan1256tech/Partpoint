@@ -22,6 +22,11 @@ export interface PublicUser {
 export interface UserWithProfile extends PublicUser {
   statusReason: string | null;
   profile: Record<string, unknown> | null;
+  username?: string | null;
+  /** Sign-ins waiting for approval, newest first. */
+  loginRequests?: { id: string; createdAt: string; userAgent: string | null; ip: string | null }[];
+  /** When the device now signed in was approved. */
+  activeSince?: string | null;
 }
 
 export type LoginResult =
@@ -348,4 +353,5 @@ export interface DeletionRequest {
 /** A row in the admin user list: the account plus the shop or business it represents. */
 export interface UserListItem extends PublicUser {
   businessName: string | null;
+  loginPending?: boolean;
 }

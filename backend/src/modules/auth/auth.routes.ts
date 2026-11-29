@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { unauthorized } from '../../lib/errors.js';
+import { forbidden, unauthorized } from '../../lib/errors.js';
 import { z } from 'zod';
 import { parse } from '../../lib/validate.js';
 import {
@@ -9,6 +9,8 @@ import {
   emailVerifyBody,
   otpRequestBody,
   otpVerifyBody,
+  passwordLoginBody,
+  registerPasswordBody,
   passwordResetBody,
   registerEmailBody,
   registerPhoneBody,
@@ -29,7 +31,13 @@ export interface AuthRouteOptions {
   /** Secure cookies (HTTPS only) outside local development. */
   secureCookies: boolean;
   refreshTtlDays: number;
+  /** See ALLOW_CODE_LOGIN. */
+  allowCodeLogin: boolean;
 }
+
+/** Routes that sign in, sign up or reset a password with a code. */
+const CODE_ROUTES = /\/(otp\/(request|verify)|register\/(phone|email)|email\/verify(\/request)?|password\/(forgot|reset))$/;
+const codeLoginOff = () => forbidden('CODE_LOGIN_OFF', 'Update the app, then sign in with your user ID or mobile number and password');
 
 const meta = (req: FastifyRequest): RequestMeta => {
   const ua = req.headers['user-agent'];
@@ -40,7 +48,11 @@ const meta = (req: FastifyRequest): RequestMeta => {
 const limit = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
 
 /** Mounted at /v1/auth. */
-export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, { auth, secureCookies, refreshTtlDays }) => {
+export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, { auth, secureCookies, refreshTtlDays, allowCodeLogin }) => {
+  app.addHook('preHandler', async (req) => {
+    if (!allowCodeLogin && CODE_ROUTES.test(req.routeOptions.url ?? '')) throw codeLoginOff();
+  });
+
   /** Puts the refresh token in the admin cookie and returns the tokens without it. */
   const toCookie = (reply: FastifyReply, tokens: TokenPair): Omit<TokenPair, 'refreshToken'> => {
     void reply.setCookie(ADMIN_REFRESH_COOKIE, tokens.refreshToken, {
@@ -60,7 +72,16 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, { au
       ? { ...result, tokens: toCookie(reply, (result as { tokens: TokenPair }).tokens) }
       : result;
 
-  // ---- phone OTP (primary login for all mobile users)
+  // ---- password (both mobile apps); every login waits for an admin
+  app.post('/register/password', limit(10, '1 hour'), async (req, reply) => {
+    return reply.status(201).send(await auth.registerWithPassword(parse(registerPasswordBody, req.body), meta(req)));
+  });
+
+  app.post('/login/password', limit(20, '15 minutes'), async (req) => {
+    return auth.loginWithPassword(parse(passwordLoginBody, req.body), meta(req));
+  });
+
+  // ---- phone OTP (only with ALLOW_CODE_LOGIN)
   app.post('/otp/request', limit(10, '10 minutes'), async (req, reply) => {
     const { phone } = parse(otpRequestBody, req.body);
     await auth.requestPhoneOtp(phone, meta(req));
@@ -93,6 +114,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, { au
 
   app.post('/login/email', limit(10, '15 minutes'), async (req, reply) => {
     const input = parse(emailLoginBody, req.body);
+    // Admins have 2FA; everyone else must use /login/password, which needs approval.
+    if (!allowCodeLogin && input.app !== 'admin') throw codeLoginOff();
     return deliver(reply, await auth.loginWithEmail(input, meta(req)), input.app);
   });
 

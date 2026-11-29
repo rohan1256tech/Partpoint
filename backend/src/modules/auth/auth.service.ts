@@ -5,12 +5,15 @@ import type { Database } from '../../db/index.js';
 import { deliveryProfiles, retailerProfiles, users, wholesalerProfiles } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 import { isUniqueViolation } from '../../lib/db-errors.js';
-import { AppError, conflict, forbidden, unauthorized } from '../../lib/errors.js';
+import { AppError, conflict, forbidden, tooManyRequests, unauthorized } from '../../lib/errors.js';
 import type { Messaging } from '../../lib/messaging.js';
 import { burnPasswordCheck, hashPassword, verifyPassword } from '../../lib/password.js';
 import { verifyTotp, type SecretBox } from '../../lib/totp.js';
+import { phoneSchema } from './auth.schemas.js';
 import type {
   emailLoginBody,
+  passwordLoginBody,
+  registerPasswordBody,
   emailVerifyBody,
   otpVerifyBody,
   passwordResetBody,
@@ -63,7 +66,13 @@ function assertRoleAllowedInApp(role: Role, app: ClientApp): void {
   }
 }
 
+const MAX_FAILED_LOGINS = 10;
+const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+
 export class AuthService {
+  /** Wrong passwords per account, on top of the per-IP limits. In memory: there is one API process. */
+  private readonly failedLogins = new Map<string, { count: number; resetAt: number }>();
+
   constructor(
     private readonly db: Database,
     private readonly otp: OtpService,
@@ -114,6 +123,65 @@ export class AuthService {
     });
     const tokens = await this.sessions.create(user, ctx(input, meta));
     return { user: toPublicUser(user), tokens };
+  }
+
+  // ---------------------------------------------------------------- password (both mobile apps)
+
+  /** The account and its first login both wait for an admin. The phone number is not verified. */
+  async registerWithPassword(
+    input: z.infer<typeof registerPasswordBody>,
+    meta: RequestMeta,
+  ): Promise<{ user: PublicUser; tokens: TokenPair }> {
+    assertRoleAllowedInApp(input.profile.role, input.app);
+    const user = await this.createUser({
+      name: input.name,
+      phone: input.phone,
+      email: null,
+      username: input.username,
+      passwordHash: await hashPassword(input.password),
+      phoneVerifiedAt: null,
+      profile: input.profile,
+    });
+    const tokens = await this.sessions.create(user, ctx(input, meta), { needsApproval: true });
+    return { user: toPublicUser(user), tokens };
+  }
+
+  /**
+   * Sign in with a user ID or mobile number. The session can do nothing until an admin approves
+   * it. It does not affect the device already signed in, so knowing a password is not enough to
+   * sign the real user out.
+   */
+  async loginWithPassword(
+    input: z.infer<typeof passwordLoginBody>,
+    meta: RequestMeta,
+  ): Promise<{ user: PublicUser & { loginPending: boolean }; tokens: TokenPair }> {
+    const invalid = () => unauthorized('INVALID_CREDENTIALS', 'Wrong user ID, mobile number or password');
+    const phone = phoneSchema.safeParse(input.login);
+    const user = phone.success
+      ? await this.findActiveBy('phone', phone.data)
+      : await this.findActiveBy('username', input.login.toLowerCase());
+    if (!user?.passwordHash || user.role === 'admin') {
+      await burnPasswordCheck(input.password);
+      throw invalid();
+    }
+    const now = Date.now();
+    const known = this.failedLogins.get(user.id);
+    const failed = known && known.resetAt > now ? known : { count: 0, resetAt: now + FAILED_LOGIN_WINDOW_MS };
+    if (failed.count >= MAX_FAILED_LOGINS) {
+      throw tooManyRequests('TOO_MANY_LOGINS', 'Too many wrong passwords. Try again in 15 minutes');
+    }
+    // Counted before the slow check, so parallel guesses cannot slip past the limit.
+    failed.count++;
+    this.failedLogins.set(user.id, failed);
+    if (!(await verifyPassword(user.passwordHash, input.password))) throw invalid();
+    this.failedLogins.delete(user.id);
+
+    this.assertCanSignIn(user, input.app);
+    const tokens = await this.sessions.create(user, ctx(input, meta), { needsApproval: true });
+    const loginPending = user.status === 'approved';
+    // The details stay hidden until the login is approved.
+    const shown = loginPending ? { ...toPublicUser(user), status: 'pending' as const, phone: null, email: null } : toPublicUser(user);
+    return { user: { ...shown, loginPending }, tokens };
   }
 
   // ---------------------------------------------------------------- email + password
@@ -248,7 +316,7 @@ export class AuthService {
     assertRoleAllowedInApp(user.role, app);
   }
 
-  private async findActiveBy(field: 'phone' | 'email', value: string): Promise<UserRow | undefined> {
+  private async findActiveBy(field: 'phone' | 'email' | 'username', value: string): Promise<UserRow | undefined> {
     const [user] = await this.db
       .select()
       .from(users)
@@ -261,6 +329,7 @@ export class AuthService {
     name: string;
     phone: string | null;
     email: string | null;
+    username?: string;
     passwordHash: string | null;
     phoneVerifiedAt: Date | null;
     profile: ProfileInput;
@@ -276,6 +345,7 @@ export class AuthService {
             name: input.name,
             phone: input.phone,
             email: input.email,
+            username: input.username ?? null,
             passwordHash: input.passwordHash,
             phoneVerifiedAt: input.phoneVerifiedAt,
             consentAt: new Date(),
@@ -313,7 +383,7 @@ export class AuthService {
       });
     } catch (err) {
       if (isUniqueViolation(err)) {
-        throw conflict('ACCOUNT_EXISTS', 'An account with this phone number or email already exists');
+        throw conflict('ACCOUNT_EXISTS', 'An account with this mobile number, user ID or email already exists');
       }
       throw err;
     }

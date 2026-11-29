@@ -31,6 +31,15 @@ const EnvSchema = z
     /** Current privacy-policy version users consent to at signup (DPDP). */
     CONSENT_VERSION: z.string().min(1).default('2026-11-01'),
 
+    /**
+     * The old sign-in with SMS or email codes, which skips passwords and login approval. Off by
+     * default: everyone signs in with a password and an admin approves each login.
+     */
+    ALLOW_CODE_LOGIN: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+
     // Play review demo accounts: these phones never receive an SMS and always use DEMO_OTP.
     DEMO_PHONES: csv,
     DEMO_OTP: z

@@ -126,6 +126,7 @@ export class AccountService {
       .set({
         name: 'Deleted user',
         phone: null,
+          username: null,
         email: null,
         passwordHash: null,
         phoneVerifiedAt: null,

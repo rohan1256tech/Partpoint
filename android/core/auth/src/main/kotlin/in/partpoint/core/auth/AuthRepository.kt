@@ -29,6 +29,20 @@ class AuthRepository @Inject constructor(
     private val config: ApiConfig,
     private val push: PushRegistrar,
 ) {
+    /** [login] is a user ID or a mobile number. The sign-in then waits for an admin. */
+    suspend fun signInWithPassword(login: String, password: String) {
+        val id = PhoneNumber.normalize(login) ?: login.trim()
+        val res = apiCall { api.loginPassword(PasswordLogin(id, password, config.app.wire, session.deviceId)) }
+        session.signedIn(res.tokens, res.user)
+    }
+
+    suspend fun registerWithPassword(phoneE164: String, username: String, password: String, name: String, profile: SignupProfile) {
+        val res = apiCall {
+            api.registerPassword(RegisterPassword(phoneE164, username, password, name, true, profile, config.app.wire, session.deviceId))
+        }
+        session.signedIn(res.tokens, res.user)
+    }
+
     suspend fun requestOtp(phoneE164: String) = apiCall { api.requestOtp(OtpRequest(phoneE164)) }
 
     suspend fun verifyOtp(phoneE164: String, code: String): OtpOutcome {

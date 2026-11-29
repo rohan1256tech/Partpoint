@@ -41,16 +41,10 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class LoginState(
-    val phoneInput: String = "",
-    /** Set once a code has been sent; the screen then asks for the code. */
-    val phone: String? = null,
-    val code: String = "",
+    val login: String = "",
+    val password: String = "",
     val busy: Boolean = false,
     val error: String? = null,
-    /** Seconds until "Resend code" is allowed (the API allows one code per 30 s). */
-    val resendIn: Int = 0,
-    /** A new number: the app shows its signup form with this token. */
-    val signupToken: String? = null,
 )
 
 @HiltViewModel
@@ -58,79 +52,39 @@ class LoginViewModel @Inject constructor(private val auth: AuthRepository) : Vie
     private val _state = MutableStateFlow(LoginState())
     val state: StateFlow<LoginState> = _state.asStateFlow()
 
-    fun onPhone(v: String) = _state.update { it.copy(phoneInput = v.filter { c -> c.isDigit() || c == '+' || c == ' ' }.take(16), error = null) }
-    fun onCode(v: String) {
-        val digits = v.filter(Char::isDigit).take(6)
-        _state.update { it.copy(code = digits, error = null) }
-        if (digits.length == 6) verify()
-    }
+    fun onLogin(v: String) = _state.update { it.copy(login = v.take(60), error = null) }
+    fun onPassword(v: String) = _state.update { it.copy(password = v, error = null) }
 
-    fun sendCode() {
-        val phone = PhoneNumber.normalize(_state.value.phoneInput)
-        if (phone == null) {
-            _state.update { it.copy(error = "Enter a valid 10-digit Indian mobile number") }
+    fun signIn() {
+        val s = _state.value
+        if (s.busy) return
+        if (s.login.isBlank() || s.password.isEmpty()) {
+            _state.update { it.copy(error = "Enter your user ID or mobile number, and your password") }
             return
         }
-        run {
-            auth.requestOtp(phone)
-            _state.update { it.copy(phone = phone, code = "", resendIn = 30) }
-            countdown()
-        }
-    }
-
-    fun verify() {
-        val s = _state.value
-        val phone = s.phone ?: return
-        if (s.code.length != 6 || s.busy) return
-        run {
-            when (val out = auth.verifyOtp(phone, s.code)) {
-                OtpOutcome.SignedIn -> Unit // the session flow moves the app on
-                is OtpOutcome.NeedsSignup -> _state.update { it.copy(signupToken = out.registrationToken) }
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            try {
+                auth.signInWithPassword(s.login, s.password) // the session flow moves the app on
+                _state.update { it.copy(password = "") }
+            } catch (e: ApiException) {
+                _state.update { it.copy(error = e.message) }
+            } finally {
+                _state.update { it.copy(busy = false) }
             }
-        }
-    }
-
-    fun changeNumber() = _state.update { LoginState(phoneInput = it.phoneInput) }
-
-    private fun countdown() = viewModelScope.launch {
-        while (_state.value.resendIn > 0) {
-            delay(1_000)
-            _state.update { it.copy(resendIn = (it.resendIn - 1).coerceAtLeast(0)) }
-        }
-    }
-
-    private fun run(block: suspend () -> Unit) = viewModelScope.launch {
-        _state.update { it.copy(busy = true, error = null) }
-        try {
-            block()
-        } catch (e: ApiException) {
-            _state.update { it.copy(error = e.message, code = if (e is ApiException.Http && e.code.startsWith("OTP")) "" else it.code) }
-        } finally {
-            _state.update { it.copy(busy = false) }
         }
     }
 }
 
-/**
- * Phone + OTP sign-in, shared by both apps. [onNeedsSignup] receives the verified phone and the
- * registration token when the number is new; each app shows its own signup form.
- */
+/** Sign in with a user ID or mobile number and a password, shared by both apps. */
 @Composable
 fun LoginScreen(
     appTitle: String,
     tagline: String,
-    onNeedsSignup: (phone: String, registrationToken: String) -> Unit,
-    /** Shown as "Sign in with email instead" when set (the Partpoint app). */
-    onUseEmail: (() -> Unit)? = null,
+    onCreateAccount: () -> Unit,
     vm: LoginViewModel = hiltViewModel(),
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
-    LaunchedEffect(s.signupToken) {
-        val token = s.signupToken
-        val phone = s.phone
-        if (token != null && phone != null) onNeedsSignup(phone, token)
-    }
-
     ScreenColumn {
         `in`.partpoint.core.ui.BrandHero(photo = `in`.partpoint.core.ui.BrandPhotos.Repair) {
             Spacer(Modifier.height(40.dp))
@@ -141,41 +95,60 @@ fun LoginScreen(
             Spacer(Modifier.height(8.dp))
             Text(tagline, style = MaterialTheme.typography.bodyMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f))
         }
-        Text(if (s.phone == null) "Sign in or create an account" else "Verify your number", style = MaterialTheme.typography.titleLarge)
-
-        if (s.phone == null) {
-            OutlinedTextField(
-                value = s.phoneInput,
-                onValueChange = vm::onPhone,
-                label = { Text("Mobile number") },
-                prefix = { Text("+91 ") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { vm.sendCode() }),
-                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.PhoneNumber },
-            )
-            ErrorText(s.error)
-            PrimaryButton("Send code", onClick = vm::sendCode, loading = s.busy)
-            if (onUseEmail != null) TextButton(onClick = onUseEmail) { Text("Sign in with email instead") }
-        } else {
-            SecureScreen() // no screenshots of the code
-            Text("Enter the 6-digit code sent to +91 ${PhoneNumber.display(s.phone!!)}")
-            OutlinedTextField(
-                value = s.code,
-                onValueChange = vm::onCode,
-                label = { Text("Code") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { vm.verify() }),
-                // Lets the keyboard offer the code from the SMS (no READ_SMS permission needed).
-                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.SmsOtpCode },
-            )
-            ErrorText(s.error)
-            PrimaryButton("Verify", onClick = vm::verify, enabled = s.code.length == 6, loading = s.busy)
-            TextButton(onClick = vm::sendCode, enabled = s.resendIn == 0 && !s.busy) {
-                Text(if (s.resendIn > 0) "Resend code in ${s.resendIn}s" else "Resend code")
-            }
-            TextButton(onClick = vm::changeNumber) { Text("Change number") }
-        }
+        Text("Sign in", style = MaterialTheme.typography.titleLarge)
+        OutlinedTextField(
+            value = s.login,
+            onValueChange = vm::onLogin,
+            label = { Text("User ID or mobile number") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
+        )
+        PasswordField("Password", s.password, vm::onPassword)
+        ErrorText(s.error)
+        PrimaryButton("Sign in", onClick = vm::signIn, loading = s.busy)
+        Text(
+            "Our team approves every sign-in, and your account works on one phone at a time. Forgot your password? Contact Sakshay Connect.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = onCreateAccount) { Text("New here? Create an account") }
     }
+}
+
+private val USERNAME = Regex("[a-z][a-z0-9._]{3,29}")
+
+fun credentialsValid(phone: String, username: String, password: String) =
+    PhoneNumber.normalize(phone) != null && USERNAME.matches(username) && password.length >= 8
+
+/** The sign-in details on both sign-up forms. */
+@Composable
+fun CredentialFields(
+    phone: String,
+    onPhone: (String) -> Unit,
+    username: String,
+    onUsername: (String) -> Unit,
+    password: String,
+    onPassword: (String) -> Unit,
+) {
+    val usernameOk = username.isEmpty() || USERNAME.matches(username)
+    OutlinedTextField(
+        value = phone,
+        onValueChange = { v -> onPhone(v.filter { it.isDigit() || it == '+' || it == ' ' }.take(16)) },
+        label = { Text("Mobile number") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = username,
+        onValueChange = { onUsername(it.trim().lowercase().take(30)) },
+        label = { Text("Choose a user ID") },
+        singleLine = true,
+        isError = !usernameOk,
+        supportingText = { Text("4 to 30 letters, numbers, dots or underscores, starting with a letter") },
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    PasswordField("Choose a password (8 or more characters)", password, onPassword, newPassword = true)
 }
