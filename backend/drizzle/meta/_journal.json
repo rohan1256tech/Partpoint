@@ -92,6 +92,20 @@
       "when": 1795968132218,
       "tag": "0012_password_logins",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796149907401,
+      "tag": "0013_pay_later",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796151133381,
+      "tag": "0014_arriving_alert",
+      "breakpoints": true
     }
   ]
 }

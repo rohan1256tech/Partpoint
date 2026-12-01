@@ -53,6 +53,10 @@ export const deliveryRoutes: FastifyPluginAsync<Deps> = async (app, { delivery, 
     await delivery.advance(me(req), id(req), 'out_for_delivery');
     return orders.get('delivery', me(req), id(req));
   });
+  app.post('/orders/:id/arriving', async (req) => {
+    await delivery.arriving(me(req), id(req));
+    return orders.get('delivery', me(req), id(req));
+  });
   app.post('/orders/:id/deliver', { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } }, async (req) => {
     const { otp } = parse(z.object({ otp: z.string().regex(/^\d{4}$/, 'Enter the 4-digit code') }), req.body);
     await delivery.deliver(me(req), id(req), otp);

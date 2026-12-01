@@ -535,6 +535,32 @@ export const payments = pgTable(
  * An order (or one part of a split order). The wholesaler is empty until the admin forwards it;
  * a split creates sibling orders in the same checkout, numbered PP-…-000042-2, -3 and so on.
  */
+export const paymentMethod = pgEnum('payment_method', ['normal', 'pay_later']);
+
+/** A retailer's Pay Later credit for goods from one wholesaler. The money is owed to us. */
+export const creditAccounts = pgTable(
+  'credit_accounts',
+  {
+    id: id(),
+    retailerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    wholesalerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    creditLimitPaise: paise().notNull(),
+    /** Days to pay, counted from delivery. Copied to each order when it is placed. */
+    dueDays: integer().notNull(),
+    isActive: boolean().notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('credit_accounts_pair_uq').on(t.retailerId, t.wholesalerId),
+    check('credit_accounts_limit_ck', sql`${t.creditLimitPaise} >= 0 AND ${t.dueDays} > 0`),
+  ],
+);
+
 export const orders = pgTable(
   'orders',
   {
@@ -567,6 +593,12 @@ export const orders = pgTable(
     invoiceDate: timestamp({ withTimezone: true }),
     /** Seller and buyer details frozen at invoicing, so later profile edits never change an invoice. */
     invoiceSnapshot: jsonb(),
+    paymentMethod: paymentMethod().notNull().default('normal'),
+    /** Pay Later only: the account whose credit this order uses, and the days to pay agreed at checkout. */
+    creditAccountId: uuid().references(() => creditAccounts.id),
+    payLaterDays: integer(),
+    /** When the rider said they are almost there. The retailer is told once. */
+    arrivingNotifiedAt: timestamp({ withTimezone: true }),
     cancelReason: text(),
     deliveredAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
@@ -580,6 +612,39 @@ export const orders = pgTable(
     index('orders_delivery_idx').on(t.deliveryPartnerId, t.status),
     index('orders_status_idx').on(t.status),
     index('orders_checkout_idx').on(t.checkoutId),
+    index('orders_credit_account_idx').on(t.creditAccountId),
+    check(
+      'orders_pay_later_ck',
+      sql`(${t.paymentMethod} = 'pay_later') = (${t.creditAccountId} IS NOT NULL AND ${t.payLaterDays} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** Money received for a Pay Later order. Never edited or deleted; mistakes are voided. */
+export const creditPayments = pgTable(
+  'credit_payments',
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id),
+    amountPaise: paise().notNull(),
+    method: text().notNull(),
+    reference: text(),
+    paidAt: timestamp({ withTimezone: true }).notNull(),
+    idempotencyKey: text().notNull(),
+    recordedBy: uuid()
+      .notNull()
+      .references(() => users.id),
+    voidedAt: timestamp({ withTimezone: true }),
+    voidedBy: uuid().references(() => users.id),
+    voidReason: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('credit_payments_key_uq').on(t.idempotencyKey),
+    index('credit_payments_order_idx').on(t.orderId),
+    check('credit_payments_amount_ck', sql`${t.amountPaise} > 0`),
   ],
 );
 

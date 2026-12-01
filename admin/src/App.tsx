@@ -21,6 +21,7 @@ const AnnouncementsPage = lazy(() => import('./pages/marketing/AnnouncementsPage
 const ReviewsPage = lazy(() => import('./pages/marketing/ReviewsPage').then((m) => ({ default: m.ReviewsPage })));
 const FinancePage = lazy(() => import('./pages/money/FinancePage').then((m) => ({ default: m.FinancePage })));
 const ReportsPage = lazy(() => import('./pages/money/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const PayLaterPage = lazy(() => import('./pages/money/PayLaterPage').then((m) => ({ default: m.PayLaterPage })));
 const SettingsPage = lazy(() => import('./pages/admin/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const DeletionRequestsPage = lazy(() => import('./pages/admin/DeletionRequestsPage').then((m) => ({ default: m.DeletionRequestsPage })));
 const ProductsPage = lazy(() => import('./pages/catalog/ProductsPage').then((m) => ({ default: m.ProductsPage })));
@@ -55,6 +56,7 @@ export function App() {
             <Route path="marketing/reviews" element={<ReviewsPage />} />
             <Route path="marketing/announcements" element={<AnnouncementsPage />} />
             <Route path="finance" element={<FinancePage />} />
+            <Route path="pay-later" element={<PayLaterPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="account-deletions" element={<DeletionRequestsPage />} />

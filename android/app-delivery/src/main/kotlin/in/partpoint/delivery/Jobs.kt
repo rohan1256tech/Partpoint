@@ -314,6 +314,8 @@ class JobViewModel @Inject constructor(private val api: DeliveryApi, handle: Sav
     fun startDelivery(onError: (String) -> Unit) = step(onError) { api.outForDelivery(id) }
     fun deliver(code: String, onError: (String) -> Unit) = step(onError) { api.deliver(id, OtpBody(code)) }
 
+    fun arriving(onError: (String) -> Unit) = step(onError) { api.arriving(id) }
+
     fun decline(reason: String?, onDone: () -> Unit, onError: (String) -> Unit) = viewModelScope.launch {
         _busy.value = true
         try {
@@ -358,6 +360,14 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                 Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         StepBanner(j)
+                        if (j.paymentMethod == "pay_later" && j.status != "delivered") {
+                            Text("Pay Later order: don't collect any payment.", style = MaterialTheme.typography.titleSmall)
+                        }
+                        if (j.status == "out_for_delivery") {
+                            SecondaryButton(onClick = { vm.arriving(showError) }, enabled = !busy && !j.arriving, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (j.arriving) "Marked as almost there" else "I'm almost there")
+                            }
+                        }
                         val pickup = j.pickup
                         if (pickup != null && j.status in setOf("assigned", "picked_up")) {
                             PlaceCard("Pick up from", pickup.businessName ?: j.wholesaler.businessName.orEmpty(), pickup, context, highlight = j.status == "assigned" && j.deliveryAccepted)

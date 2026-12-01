@@ -158,11 +158,57 @@ export type OrderStatus =
   | 'delivered'
   | 'cancelled';
 
+export type PayLaterState = 'not_due' | 'due' | 'overdue' | 'paid' | 'cancelled';
+
+export interface PayLaterBill {
+  orderId: string;
+  orderNumber: string;
+  orderStatus: OrderStatus;
+  retailer: { id: string; shopName: string };
+  wholesaler: { id: string; businessName: string } | null;
+  totalPaise: number;
+  paidPaise: number;
+  remainingPaise: number;
+  dueDays: number;
+  dueAt: string | null;
+  state: PayLaterState;
+  createdAt: string;
+}
+
+export interface PayLaterTotals {
+  owedPaise: number;
+  duePaise: number;
+  overduePaise: number;
+}
+
+export interface CreditAccount {
+  id: string;
+  retailer: { id: string; shopName: string };
+  wholesaler: { id: string; businessName: string };
+  creditLimitPaise: number;
+  dueDays: number;
+  isActive: boolean;
+  usedPaise: number;
+  availablePaise: number;
+  overduePaise: number;
+}
+
+export interface CreditPayment {
+  id: string;
+  amountPaise: number;
+  method: string;
+  reference: string | null;
+  paidAt: string;
+  voidedAt: string | null;
+  voidReason: string | null;
+}
+
 export interface OrderSummary {
   id: string;
   orderNumber: string;
   status: OrderStatus;
   totalPaise: number;
+  paymentMethod?: 'normal' | 'pay_later';
   itemCount: number;
   /** Null while the order waits for the admin to choose a wholesaler. */
   wholesaler: { id: string; businessName: string } | null;
@@ -182,6 +228,9 @@ export interface Address {
 }
 
 export interface OrderDetail extends OrderSummary {
+  /** The delivery partner said they are almost there. */
+  arriving?: boolean;
+  payLater?: Pick<PayLaterBill, 'state' | 'dueDays' | 'dueAt' | 'paidPaise' | 'remainingPaise'> | null;
   subtotalPaise: number;
   discountPaise: number;
   deliveryFeePaise: number;

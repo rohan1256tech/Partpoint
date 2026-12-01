@@ -54,6 +54,7 @@ import kotlin.reflect.KClass
 @Serializable data object Checkout
 @Serializable data class Placed(val number: String, val total: Long)
 @Serializable data class Order(val id: String)
+@Serializable data object PayLater
 @Serializable data object Addresses
 @Serializable data object Wishlist
 
@@ -122,7 +123,7 @@ fun RetailerApp(me: Me, shell: RetailerShellViewModel = hiltViewModel()) {
                 CartScreen(onBrowse = { nav.switchTab(HomeTab) }, onProduct = openProduct, onCheckout = { nav.navigate(Checkout) })
             }
             composable<OrdersTab> { OrdersScreen(onOrder = { nav.navigate(Order(it)) }, onBrowse = { nav.switchTab(HomeTab) }) }
-            composable<AccountTab> { AccountScreen(me, onOrders = { nav.switchTab(OrdersTab) }, onAddresses = { nav.navigate(Addresses) }, onWishlist = { nav.navigate(Wishlist) }) }
+            composable<AccountTab> { AccountScreen(me, onOrders = { nav.switchTab(OrdersTab) }, onPayLater = { nav.navigate(PayLater) }, onAddresses = { nav.navigate(Addresses) }, onWishlist = { nav.navigate(Wishlist) }) }
 
             composable<Search> { ProductListScreen(title = null, query = ProductQuery(), onBack = { nav.popBackStack() }, onProduct = openProduct) }
             composable<Products> { e ->
@@ -145,6 +146,7 @@ fun RetailerApp(me: Me, shell: RetailerShellViewModel = hiltViewModel()) {
                 OrderPlacedScreen(p.number, p.total, onViewOrders = { nav.switchTab(OrdersTab) }, onContinue = { nav.switchTab(HomeTab) })
             }
             composable<Order> { OrderDetailScreen(onBack = { nav.popBackStack() }, onProduct = openProduct) }
+            composable<PayLater> { PayLaterScreen(onBack = { nav.popBackStack() }, onOrder = { nav.navigate(Order(it)) }) }
             composable<Addresses> { AddressesScreen(onBack = { nav.popBackStack() }) }
             composable<Wishlist> { WishlistScreen(onBack = { nav.popBackStack() }, onProduct = openProduct) }
         }

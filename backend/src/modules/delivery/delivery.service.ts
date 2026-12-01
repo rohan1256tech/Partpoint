@@ -239,6 +239,44 @@ export class DeliveryService {
     this.notifications.orderChanged(orderId, to);
   }
 
+  /**
+   * The rider says they are almost there, so the retailer can get the code (and any payment)
+   * ready. The update only succeeds once, so the retailer is told once, even after a double tap.
+   */
+  async arriving(partnerId: string, orderId: string): Promise<void> {
+    const [o] = await this.db
+      .update(orders)
+      .set({ arrivingNotifiedAt: new Date() })
+      .where(
+        and(
+          eq(orders.id, orderId),
+          eq(orders.deliveryPartnerId, partnerId),
+          eq(orders.status, 'out_for_delivery'),
+          isNull(orders.arrivingNotifiedAt),
+        ),
+      )
+      .returning({ retailerId: orders.retailerId, orderNumber: orders.orderNumber, method: orders.paymentMethod });
+    if (o) {
+      // Never includes the code itself: notifications show on locked screens.
+      const ready =
+        o.method === 'pay_later'
+          ? 'keep your delivery code handy. This is a Pay Later order, so there is nothing to pay now.'
+          : 'keep your delivery code and any payment you agreed handy.';
+      this.notifications.notifyUsers([o.retailerId], {
+        title: 'Your order is almost there',
+        body: `${o.orderNumber}. Please meet the delivery partner: ${ready}`,
+        data: { type: 'order', orderId, status: 'out_for_delivery' },
+      });
+      return;
+    }
+    const [existing] = await this.db
+      .select({ status: orders.status })
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.deliveryPartnerId, partnerId)));
+    if (!existing) throw notFound('ORDER_NOT_FOUND', 'Order not found');
+    if (existing.status !== 'out_for_delivery') throw conflict('INVALID_STATUS_TRANSITION', 'Start the delivery first');
+  }
+
   /** Handover: the retailer reads out the 4-digit code from their app. */
   async deliver(partnerId: string, orderId: string, code: string): Promise<void> {
     const outcome = await this.db.transaction(async (tx) => {

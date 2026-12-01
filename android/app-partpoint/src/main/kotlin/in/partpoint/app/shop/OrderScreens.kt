@@ -1,5 +1,8 @@
 package `in`.partpoint.app.shop
 
+import kotlinx.coroutines.delay
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
 import `in`.partpoint.core.ui.itemsLabel
 import `in`.partpoint.core.ui.SecondaryButton
 import `in`.partpoint.core.auth.push.NotificationPrompt
@@ -153,7 +156,7 @@ private fun OrderRow(o: OrderSummary, onClick: () -> Unit) {
             }
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(o.orderNumber, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                Text("${itemsLabel(o.itemCount)} · ${rupees(o.totalPaise)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${itemsLabel(o.itemCount)} · ${rupees(o.totalPaise)}" + if (o.paymentMethod == "pay_later") " · Pay later" else "", style = MaterialTheme.typography.bodyMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(dateTime(o.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     StatusPill(friendlyStatus(o.status), orderStatusColor(o.status))
@@ -191,6 +194,16 @@ class OrderDetailViewModel @Inject constructor(
     }
 
     override suspend fun fetch() = api.order(id)
+
+    /** Keeps an open order up to date without a spinner. Failures keep what is on screen. */
+    suspend fun refreshQuietly() {
+        try {
+            val fresh = apiCall { api.order(id) }
+            update { fresh }
+        } catch (_: ApiException) {
+            // No signal: the next refresh tries again.
+        }
+    }
 
     suspend fun cancel(reason: String?) {
         val updated = apiCall { api.cancelOrder(id, ReasonBody(reason)) }
@@ -230,6 +243,18 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: Order
     var confirmCancel by remember { mutableStateOf(false) }
     var invoiceBusy by remember { mutableStateOf(false) }
     RefreshOnOrderPush { vm.reload(pullToRefresh = true) }
+    val status = (state as? Load.Ready)?.data?.status
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(status) {
+        if (status == null || status == "delivered" || status == "cancelled") return@LaunchedEffect
+        // Only while the screen is visible, so it never drains the battery in the background.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.refreshQuietly()
+                delay(if (status == "out_for_delivery") 10_000 else 20_000)
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -268,6 +293,19 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: Order
                             Text("Cancelled${o.cancelReason?.let { ": $it" } ?: ""}", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                     } else {
+                        if (o.arriving) {
+                            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("Almost there", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                                    Text(
+                                        if (o.paymentMethod == "pay_later") "Please meet the delivery partner with your delivery code. There's nothing to pay now."
+                                        else "Please meet the delivery partner with your delivery code and any payment you agreed.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                }
+                            }
+                        }
                         TrackingTimeline(o)
                     }
 
@@ -305,6 +343,7 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: Order
                     if (o.discountPaise > 0) MoneyRow("Coupon discount", -o.discountPaise, color = SavingGreen)
                     MoneyRow("Delivery", o.deliveryFeePaise, freeWhenZero = true)
                     MoneyRow("Total", o.totalPaise, bold = true)
+                    o.payLater?.let { PayLaterCard(it, "Pay Sakshay Connect directly. Don't pay the delivery partner.") }
 
                     Column {
                         Text("Delivering to", style = MaterialTheme.typography.titleSmall)

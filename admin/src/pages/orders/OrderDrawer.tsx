@@ -22,6 +22,7 @@ import { dateTime, rupees } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 import { OrderStatusBadge } from './OrderStatusBadge';
 import { ADMIN_CANCELLABLE, ASSIGNABLE, DELIVERY_OTP_MAX_ATTEMPTS, INVOICED, ORDER_STATUS_LABEL } from './orderStatus';
+import { PayLaterInfo } from './PayLaterInfo';
 import { SupplierSection } from './SupplierSection';
 
 export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string | null; onClose: () => void }) {
@@ -172,6 +173,12 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
         {o.supplyTotalPaise !== null && <Money label="Paid to wholesaler" paise={o.supplyTotalPaise} dimmed />}
         {o.commissionPaise !== null && <Money label="Margin" paise={o.commissionPaise} dimmed />}
       </Stack>
+      <PayLaterInfo o={o} invalidate={invalidate} />
+      {o.arriving && (
+        <Text fw={600} c="orange">
+          The delivery partner is almost at the shop
+        </Text>
+      )}
 
       {o.status === 'placed' && (
         <>

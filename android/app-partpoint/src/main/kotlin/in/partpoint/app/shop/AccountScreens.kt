@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,12 +68,13 @@ import javax.inject.Inject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountScreen(me: Me, onOrders: () -> Unit, onAddresses: () -> Unit, onWishlist: () -> Unit) {
+fun AccountScreen(me: Me, onOrders: () -> Unit, onPayLater: () -> Unit, onAddresses: () -> Unit, onWishlist: () -> Unit) {
     Scaffold(topBar = { TopAppBar(title = { Text("Account") }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ProfileHeader(me.name, "Retailer", listOfNotNull(me.phone?.let { "+91 ${PhoneNumber.display(it)}" }, me.email), badge = "Verified business")
             MenuCard {
                 MenuRow(Icons.Outlined.Receipt, "My orders", "Track orders and download GST invoices", onOrders)
+                MenuRow(Icons.Outlined.Schedule, "Pay Later", "Your credit, bills and due dates", onPayLater)
                 MenuRow(Icons.Outlined.LocationOn, "Saved addresses", "Where we deliver your parts", onAddresses)
                 MenuRow(Icons.Outlined.FavoriteBorder, "Wishlist", "Parts you saved for later", onWishlist)
             }

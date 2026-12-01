@@ -155,7 +155,14 @@ data class AddressInput(
     val isDefault: Boolean = false,
 )
 
-@Serializable data class PlaceOrderBody(val addressId: String, val idempotencyKey: String, val couponCode: String? = null)
+@Serializable data class PlaceOrderBody(
+    val addressId: String,
+    val idempotencyKey: String,
+    val couponCode: String? = null,
+    /** "pay_later" needs [payLaterDays], the days to pay the retailer was shown. */
+    val paymentMethod: String = "normal",
+    val payLaterDays: Int? = null,
+)
 
 @Serializable data class RetailerRef(val id: String, val shopName: String)
 
@@ -166,6 +173,7 @@ data class OrderSummary(
     val status: String,
     val totalPaise: Long,
     val itemCount: Int,
+    val paymentMethod: String = "normal",
     val wholesaler: WholesalerRef? = null,
     val retailer: RetailerRef? = null,
     val createdAt: String,
@@ -209,6 +217,8 @@ data class OrderAddress(
 @Serializable
 data class OrderDetail(
     val id: String,
+    val paymentMethod: String = "normal",
+    val payLater: PayLaterStatus? = null,
     val orderNumber: String,
     val status: String,
     val totalPaise: Long,
@@ -229,6 +239,8 @@ data class OrderDetail(
     val deliveredAt: String? = null,
     val deliveryPartner: PersonRef? = null,
     val deliveryAccepted: Boolean = false,
+    /** The rider said they are almost there. */
+    val arriving: Boolean = false,
     /** 4-digit code the retailer gives the rider; shown once the goods are on the way. */
     val deliveryOtp: String? = null,
     val createdAt: String,
@@ -272,6 +284,9 @@ interface ShopApi {
     @POST("v1/me/addresses") suspend fun addAddress(@Body body: AddressInput): Address
     @PATCH("v1/me/addresses/{id}") suspend fun updateAddress(@Path("id") id: String, @Body body: AddressInput): Address
     @DELETE("v1/me/addresses/{id}") suspend fun deleteAddress(@Path("id") id: String)
+
+    @GET("v1/pay-later") suspend fun payLater(): PayLaterOverview
+    @GET("v1/pay-later/quote") suspend fun payLaterQuote(@Query("couponCode") couponCode: String? = null): PayLaterQuote
 
     @POST("v1/orders") suspend fun placeOrder(@Body body: PlaceOrderBody): PlacedOrders
     @GET("v1/orders") suspend fun orders(@Query("scope") scope: String? = null, @Query("cursor") cursor: String? = null): Page<OrderSummary>

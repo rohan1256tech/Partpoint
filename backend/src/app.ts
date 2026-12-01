@@ -38,6 +38,7 @@ import {
   wholesalerOrderRoutes,
 } from './modules/orders/orders.routes.js';
 import { OrdersService } from './modules/orders/orders.service.js';
+import { adminPayLaterRoutes, PayLaterService, retailerPayLaterRoutes, wholesalerPayLaterRoutes } from './modules/paylater/paylater.js';
 import { SettingsService } from './modules/settings/settings.service.js';
 import { WishlistService, wishlistRoutes } from './modules/wishlist/wishlist.js';
 import { SecretBox } from './lib/totp.js';
@@ -141,6 +142,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   const notifications = new NotificationService(db, push ?? createPushSender(env, app.log), app.log);
   app.decorate('notifications', notifications);
   app.addHook('onClose', () => notifications.idle()); // let queued pushes finish on shutdown
+  const payLater = new PayLaterService(db);
   const users = new UsersService(db, sessions, notifications);
   const authenticate = createAuthGuard(db, signer);
   const images = storage ?? createStorage(env);
@@ -176,7 +178,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   const cart = new CartService(db, images, settings, coupons);
   const shopping = {
     cart,
-    orders: new OrdersService(db, cart, addresses, coupons, settings, env.OTP_SECRET, notifications),
+    orders: new OrdersService(db, cart, addresses, coupons, settings, env.OTP_SECRET, notifications, payLater),
     settings,
     authenticate,
   };
@@ -214,6 +216,9 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   await app.register(reviewRoutes, { prefix: '/v1', ...moderation });
   await app.register(adminReviewRoutes, { prefix: '/v1/admin/reviews', ...moderation });
 
+  await app.register(adminPayLaterRoutes, { prefix: '/v1/admin/pay-later', payLater, authenticate });
+  await app.register(wholesalerPayLaterRoutes, { prefix: '/v1/wholesaler/pay-later', payLater, authenticate });
+  await app.register(retailerPayLaterRoutes, { prefix: '/v1/pay-later', payLater, cart, db, authenticate });
   const finance = new FinanceService(db);
   const money = { finance, authenticate };
   await app.register(adminFinanceRoutes, { prefix: '/v1/admin/finance', ...money });

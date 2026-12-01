@@ -58,6 +58,9 @@ data class Place(
 @Serializable
 data class Job(
     val id: String,
+    val paymentMethod: String = "normal",
+    /** The shop has been told the rider is almost there. */
+    val arriving: Boolean = false,
     val orderNumber: String,
     val status: String,
     val itemCount: Int,
@@ -110,6 +113,9 @@ data class Earnings(
 @Serializable data class RiderMe(val id: String, val name: String, val phone: String? = null, val profile: RiderProfile? = null)
 
 interface DeliveryApi {
+    /** Tells the shop, once, that the rider is almost there. */
+    @POST("v1/delivery/orders/{id}/arriving") suspend fun arriving(@Path("id") id: String): Job
+
     @GET("v1/me") suspend fun me(): RiderMe
     @PATCH("v1/delivery/availability") suspend fun setAvailability(@Body body: Availability): Availability
 

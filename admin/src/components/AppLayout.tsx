@@ -20,6 +20,7 @@ import {
   IconCash,
   IconCategory,
   IconChevronDown,
+  IconClockDollar,
   IconGauge,
   IconLogout,
   IconMoon,
@@ -83,6 +84,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: 'Money',
     items: [
       { to: '/finance', label: 'Finance', icon: IconCash },
+      { to: '/pay-later', label: 'Pay Later', icon: IconClockDollar },
       { to: '/reports', label: 'Reports', icon: IconReportAnalytics },
     ],
   },
