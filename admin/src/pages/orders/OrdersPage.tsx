@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Loader, Select, Stack, Table, Tabs, Title } from '@mantine/core';
+import { Alert, Badge, Button, Group, Loader, Select, Stack, Table, Tabs, Title, Text } from '@mantine/core';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -123,6 +123,11 @@ export function OrdersPage() {
               <Table.Tr key={o.id} {...rowLink(() => setOpenId(o.id))}>
                 <Table.Td ff="monospace" fz="sm">
                   {o.orderNumber}
+                  {o.paymentMethod === 'pay_later' && (
+                    <Text size="xs" c="violet" fw={600} ff="text">
+                      Pay later
+                    </Text>
+                  )}
                 </Table.Td>
                 <Table.Td>{o.retailer.shopName}</Table.Td>
                 <Table.Td c={o.wholesaler ? undefined : 'dimmed'}>{o.wholesaler?.businessName ?? '—'}</Table.Td>

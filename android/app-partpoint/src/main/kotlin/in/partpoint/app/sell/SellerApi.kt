@@ -53,6 +53,8 @@ data class SalesReport(
 )
 
 interface SellerApi {
+    @GET("v1/wholesaler/pay-later") suspend fun payLater(@Query("state") state: String): `in`.partpoint.app.shop.PayLaterOverview
+
     /** Partpoint's published catalog, with the wholesaler's own stock (myStockQty). */
     @GET("v1/wholesaler/catalog")
     suspend fun catalog(

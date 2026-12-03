@@ -75,7 +75,7 @@ describe('in-app account deletion', () => {
   });
 
   it('waits until orders in progress are finished, and keeps order records', async () => {
-    await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 1 });
+    await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 2 });
     const orderId = (await http.post('/v1/orders', retailer.token, { addressId, idempotencyKey: 'del-order-01' })).json().orders[0].id;
 
     const blocked = await http.post('/v1/me/delete-account', retailer.token, { confirm: true });

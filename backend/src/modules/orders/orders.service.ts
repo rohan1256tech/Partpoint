@@ -6,6 +6,7 @@ import {
   checkouts,
   couponRedemptions,
   coupons,
+  creditAccounts,
   orderEvents,
   orderItems,
   orders,
@@ -28,6 +29,7 @@ import type { forwardBody, listOrdersQuery, placeOrderBody } from './orders.sche
 import { assignInvoice } from '../invoices/invoices.js';
 import type { NotificationService } from '../notifications/notifications.service.js';
 import { deliveryOtp } from './delivery-otp.js';
+import type { Bill, PayLaterService } from '../paylater/paylater.js';
 import { marginFor, splitTotals } from './pricing.js';
 import { ORDER_PREFIX } from '../../lib/brand.js';
 
@@ -53,6 +55,7 @@ export interface OrderSummary {
   orderNumber: string;
   status: OrderStatus;
   totalPaise: number;
+  paymentMethod: 'normal' | 'pay_later';
   itemCount: number;
   /** Who fulfils it. Never shown to the retailer, who buys from Partpoint. Null until forwarded. */
   wholesaler: { id: string; businessName: string } | null;
@@ -61,6 +64,8 @@ export interface OrderSummary {
 }
 
 export interface OrderDetail extends OrderSummary {
+  /** What is owed and by when. Retailer, wholesaler and admin; null for normal orders. */
+  payLater: Pick<Bill, 'state' | 'dueDays' | 'dueAt' | 'paidPaise' | 'remainingPaise'> | null;
   subtotalPaise: number;
   discountPaise: number;
   deliveryFeePaise: number;
@@ -95,6 +100,8 @@ export interface OrderDetail extends OrderSummary {
   /** Name and phone are shared only while the delivery is active. */
   deliveryPartner: { id: string; name: string; phone: string | null } | null;
   deliveryAccepted: boolean;
+  /** Out for delivery, and the rider said they are almost there. */
+  arriving: boolean;
   /** Admin only: wrong delivery codes entered (locked at 5 until reset). */
   deliveryOtpAttempts: number | null;
   /** Retailer only, once the goods are on their way: read it out to the delivery partner. */
@@ -166,6 +173,7 @@ export class OrdersService {
     private readonly settings: SettingsService,
     private readonly otpSecret: string,
     private readonly notifications: NotificationService,
+    private readonly payLater: PayLaterService,
   ) {}
 
   // ================================================================ placing
@@ -177,7 +185,7 @@ export class OrdersService {
    * Payment is settled offline in v1 (no online payment).
    */
   async place(retailerId: string, input: z.infer<typeof placeOrderBody>): Promise<PlacedOrders> {
-    const existing = await this.findPlaced(retailerId, input.idempotencyKey);
+    const existing = await this.findPlaced(retailerId, input.idempotencyKey, input.paymentMethod);
     if (existing) return existing;
 
     const address = snapshotOf(await this.addresses.getOwn(retailerId, input.addressId));
@@ -215,6 +223,13 @@ export class OrdersService {
           throw new AppError(409, 'CART_NEEDS_ATTENTION', 'Some items in your cart need attention', cart);
         }
         const variants = await loadVariantLines(tx, ids);
+        const credit =
+          input.paymentMethod === 'pay_later'
+            ? await this.payLater.choose(tx, retailerId, cart.lines, cart.totalPaise, true)
+            : null;
+        if (credit && credit.dueDays !== input.payLaterDays) {
+          throw conflict('PAY_LATER_CHANGED', `You now have ${credit.dueDays} days to pay. Check and place the order again`);
+        }
 
         const [checkout] = await tx
           .insert(checkouts)
@@ -247,6 +262,7 @@ export class OrdersService {
             deliveryFeePaise: cart.deliveryFeePaise,
             totalPaise: cart.totalPaise,
             commissionPaise: 0,
+            ...(credit ? { paymentMethod: 'pay_later' as const, creditAccountId: credit.accountId, payLaterDays: credit.dueDays } : {}),
           })
           .returning({ id: orders.id });
         const orderId = (order as { id: string }).id;
@@ -279,7 +295,7 @@ export class OrdersService {
     } catch (err) {
       // A concurrent retry with the same key won the race: return its result.
       if (isUniqueViolation(err)) {
-        const winner = await this.findPlaced(retailerId, input.idempotencyKey);
+        const winner = await this.findPlaced(retailerId, input.idempotencyKey, input.paymentMethod);
         if (winner) return winner;
       }
       throw err;
@@ -292,12 +308,19 @@ export class OrdersService {
     return c.id;
   }
 
-  private async findPlaced(retailerId: string, key: string): Promise<PlacedOrders | null> {
+  private async findPlaced(retailerId: string, key: string, method: 'normal' | 'pay_later'): Promise<PlacedOrders | null> {
     const [c] = await this.db
       .select({ id: checkouts.id })
       .from(checkouts)
       .where(and(eq(checkouts.retailerId, retailerId), eq(checkouts.idempotencyKey, key)));
-    return c ? this.placedById(c.id) : null;
+    if (!c) return null;
+    // The app may retry with the other way of paying after losing the first reply. Saying so is
+    // better than showing an order that is paid for differently from what was just chosen.
+    const [placed] = await this.db.select({ method: orders.paymentMethod }).from(orders).where(eq(orders.checkoutId, c.id)).limit(1);
+    if (placed && placed.method !== method) {
+      throw conflict('ORDER_ALREADY_PLACED', 'This order was already placed. Check it in My orders');
+    }
+    return this.placedById(c.id);
   }
 
   private async placedById(checkoutId: string): Promise<PlacedOrders | null> {
@@ -335,6 +358,7 @@ export class OrdersService {
   ): Promise<{ items: OrderSummary[]; nextCursor: string | null }> {
     const filters: (SQL | undefined)[] = [this.scope(viewer, userId)];
     if (q.status) filters.push(eq(orders.status, q.status));
+    if (q.paymentMethod) filters.push(eq(orders.paymentMethod, q.paymentMethod));
     if (q.scope === 'active') filters.push(inArray(orders.status, [...ACTIVE_DELIVERY]));
     if (q.scope === 'history') filters.push(inArray(orders.status, ['delivered', 'cancelled']));
     if (viewer === 'admin' && q.retailerId) filters.push(eq(orders.retailerId, q.retailerId));
@@ -419,12 +443,17 @@ export class OrdersService {
           .where(eq(wholesalerProfiles.userId, o.wholesalerId as string))
       : [];
 
+    const bill = o.paymentMethod === 'pay_later' && viewer !== 'delivery' ? await this.payLater.bill(o.id) : null;
+
     const supplyTotal = items.every((i) => i.supplyUnitPricePaise !== null)
       ? items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0)
       : null;
 
     return {
       ...this.summary(viewer, o, row.businessName, row.shopName, items.length),
+      payLater: bill
+        ? { state: bill.state, dueDays: bill.dueDays, dueAt: bill.dueAt, paidPaise: bill.paidPaise, remainingPaise: bill.remainingPaise }
+        : null,
       subtotalPaise: o.subtotalPaise,
       discountPaise: o.discountPaise,
       deliveryFeePaise: o.deliveryFeePaise,
@@ -435,6 +464,7 @@ export class OrdersService {
         ? { id: partner.id, name: partner.name, phone: active || viewer === 'admin' ? partner.phone : null }
         : null,
       deliveryAccepted: o.deliveryAcceptedAt !== null,
+      arriving: o.status === 'out_for_delivery' && o.arrivingNotifiedAt !== null,
       deliveryOtpAttempts: viewer === 'admin' ? o.deliveryOtpAttempts : null,
       deliveryOtp:
         viewer === 'retailer' && (o.status === 'picked_up' || o.status === 'out_for_delivery')
@@ -500,6 +530,7 @@ export class OrdersService {
       orderNumber: o.orderNumber,
       status: o.status,
       totalPaise: o.totalPaise,
+      paymentMethod: o.paymentMethod,
       itemCount,
       wholesaler:
         viewer !== 'retailer' && o.wholesalerId ? { id: o.wholesalerId, businessName: businessName ?? '' } : null,
@@ -541,6 +572,11 @@ export class OrdersService {
               eq(supplierOffers.isActive, true),
               eq(users.status, 'approved'),
               isNull(users.deletedAt),
+              // A Pay Later order can only go to a wholesaler the retailer has an account with.
+              o.paymentMethod === 'pay_later'
+                ? sql`EXISTS (SELECT 1 FROM credit_accounts ca WHERE ca.retailer_id = ${o.retailerId}
+                    AND ca.wholesaler_id = ${supplierOffers.wholesalerId} AND ca.is_active)`
+                : undefined,
             ),
           )
           .orderBy(asc(supplierOffers.supplyPricePaise))
@@ -583,7 +619,11 @@ export class OrdersService {
     const full = wholesalers.filter((w) => w.coversAll);
     const cheapest = Math.min(...full.map((w) => w.supplyTotalPaise));
     // Same city wins when it costs at most 2% more: faster delivery is worth a little.
+    const [reserved] = o.creditAccountId
+      ? await this.db.select({ id: creditAccounts.wholesalerId }).from(creditAccounts).where(eq(creditAccounts.id, o.creditAccountId))
+      : [];
     const suggested =
+      full.find((w) => w.id === reserved?.id) ??
       full.find((w) => w.sameCity && w.supplyTotalPaise <= cheapest * 1.02) ??
       full.find((w) => w.supplyTotalPaise === cheapest) ??
       null;
@@ -643,6 +683,15 @@ export class OrdersService {
         throw badRequest('INVALID_WHOLESALER', 'Choose approved wholesalers only');
       }
 
+      let creditAccountId: string | null = null;
+      if (o.paymentMethod === 'pay_later') {
+        const [only] = chosen;
+        if (!only || chosen.length > 1) {
+          throw conflict('PAY_LATER_NO_SPLIT', 'A Pay Later order must go to one wholesaler');
+        }
+        creditAccountId = await this.payLater.accountForForward(tx, o, only);
+      }
+
       // Take stock from each offer, locking offers in a fixed order so forwards cannot deadlock.
       const sorted = [...items].sort((a, b) =>
         `${pick.get(a.id)}${a.variantId}`.localeCompare(`${pick.get(b.id)}${b.variantId}`),
@@ -688,6 +737,7 @@ export class OrdersService {
         const supply = part.items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0);
         const values = {
           wholesalerId: part.wholesalerId,
+          ...(creditAccountId ? { creditAccountId } : {}),
           status: 'forwarded' as const,
           subtotalPaise: t.subtotalPaise,
           discountPaise: t.discountPaise,

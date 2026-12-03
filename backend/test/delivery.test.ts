@@ -130,7 +130,7 @@ describe('delivery flow', () => {
   });
 
   it('only assigns packed orders to approved, available delivery partners', async () => {
-    await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 1 });
+    await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 2 });
     const placed = (await http.post('/v1/orders', retailer.token, { addressId, idempotencyKey: 'not-packed-1' })).json()
       .orders[0].id;
     expect((await http.post(`/v1/admin/orders/${placed}/assign`, admin, { deliveryPartnerId: rider.id })).statusCode).toBe(409);

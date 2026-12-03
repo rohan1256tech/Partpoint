@@ -1,5 +1,6 @@
 package `in`.partpoint.app.sell
 
+import androidx.compose.material.icons.outlined.Schedule
 import `in`.partpoint.core.ui.ProfileHeader
 import `in`.partpoint.core.auth.push.OpenOrderFromNotification
 import `in`.partpoint.core.ui.Load
@@ -71,6 +72,7 @@ import kotlin.reflect.KClass
 @Serializable data object EarningsTab
 @Serializable data object SellerAccountTab
 @Serializable data class SellerOrder(val id: String)
+@Serializable data object SellerPayLater
 @Serializable data class StockProduct(val id: String)
 
 private data class SellerTabItem(val route: Any, val type: KClass<*>, val label: String, val icon: ImageVector, val selected: ImageVector)
@@ -110,7 +112,8 @@ fun SellerApp(me: Me) {
         NavHost(nav, startDestination = SellerOrdersTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             composable<SellerOrdersTab> { SellerOrdersScreen(onOrder = { nav.navigate(SellerOrder(it)) }) }
             composable<StockTab> { StockScreen(onProduct = { nav.navigate(StockProduct(it)) }) }
-            composable<EarningsTab> { EarningsScreen() }
+            composable<EarningsTab> { EarningsScreen(onPayLater = { nav.navigate(SellerPayLater) }) }
+            composable<SellerPayLater> { `in`.partpoint.app.shop.SellerPayLaterScreen(onBack = { nav.popBackStack() }, onOrder = { nav.navigate(SellerOrder(it)) }) }
             composable<SellerAccountTab> { SellerAccountScreen(me) }
             composable<SellerOrder> { SellerOrderScreen(onBack = { nav.popBackStack() }) }
             composable<StockProduct> { StockProductScreen(onBack = { nav.popBackStack() }) }
@@ -145,7 +148,7 @@ class EarningsViewModel @Inject constructor(private val api: SellerApi) : Loadin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
+fun EarningsScreen(onPayLater: () -> Unit, vm: EarningsViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     Scaffold(topBar = { TopAppBar(title = { Text("Earnings") }) }) { padding ->
@@ -173,6 +176,10 @@ fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
                             Line("Value of goods you supplied", rupees(b.owedPaise))
                             Line("Paid to you so far", rupees(b.paidPaise))
                         }
+                    }
+
+                    `in`.partpoint.core.ui.MenuCard {
+                        `in`.partpoint.core.ui.MenuRow(Icons.Outlined.Schedule, "Pay Later orders", "What is paid, due and overdue", onPayLater)
                     }
 
                     HorizontalDivider()

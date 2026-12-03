@@ -336,6 +336,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                     HorizontalDivider()
                     MoneyRow("You receive", o.supplyTotalPaise ?: (o.subtotalPaise - o.discountPaise), bold = true)
                     Text("At your supply prices when Sakshay Connect sent you the order. Sakshay Connect arranges the delivery.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    o.payLater?.let { `in`.partpoint.app.shop.PayLaterCard(it, "The retailer's bill, including your goods. They pay Sakshay Connect, not you.") }
 
                     Column {
                         Text("Deliver to", style = MaterialTheme.typography.titleSmall)

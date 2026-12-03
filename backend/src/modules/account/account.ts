@@ -23,6 +23,7 @@ import { parse } from '../../lib/validate.js';
 import { currentUser, type Authenticate } from '../../plugins/auth.js';
 import { emailSchema, phoneSchema } from '../auth/auth.schemas.js';
 import type { FinanceService } from '../finance/finance.js';
+import { retailerOwes } from '../paylater/paylater.js';
 import { deletionPage } from './deletion-page.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -171,6 +172,9 @@ export class AccountService {
         'HAS_OPEN_ORDERS',
         'You have orders in progress. Your account can be deleted once they are delivered or cancelled',
       );
+    }
+    if (role === 'retailer' && (await retailerOwes(tx, userId)) > 0) {
+      throw conflict('HAS_BALANCE', 'Please pay your Pay Later bills before closing your account');
     }
     if (role === 'wholesaler') {
       const [b] = await this.finance.wholesalerBalances(userId, tx);

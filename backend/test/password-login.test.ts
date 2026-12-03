@@ -21,7 +21,7 @@ const signup = {
   deviceId: 'device-one-1',
 };
 
-const call = async (method: 'GET' | 'POST' | 'DELETE', url: string, token?: string, payload?: object) => {
+const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, token?: string, payload?: object) => {
   const res = await app.inject({ method, url, ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}), ...(payload ? { payload } : {}) });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { status: res.statusCode, body: (res.body ? res.json() : {}) as any };
@@ -110,12 +110,15 @@ describe('password login with admin approval', () => {
     const first = await approvedUser();
     const token = (await login('device-two-2')).body.tokens.accessToken;
     expect((await call('GET', '/v1/me', token)).body).toMatchObject({ name: 'Ravi', status: 'pending', phone: null, profile: null, loginPending: true });
-    expect((await call('POST', '/v1/me/push-token', token, { token: 'x'.repeat(40) })).status).not.toBe(204);
-    for (const [method, url] of [['POST', '/v1/me/delete'], ['DELETE', '/v1/me']] as const) {
-      expect((await call(method, url, token, { confirm: true })).status).toBeGreaterThanOrEqual(400);
-    }
+    // The exact error matters: a wrong address would also "fail" and prove nothing.
+    const refused = { status: 403, body: { code: 'LOGIN_PENDING' } };
+    expect(await call('PUT', '/v1/me/push-token', token, { token: 'x'.repeat(40) })).toMatchObject(refused);
+    expect(await call('POST', '/v1/me/delete-account', token, { confirm: true })).toMatchObject(refused);
     const [row] = await t.db.select().from(users).where(eq(users.id, first.id));
     expect(row?.deletedAt).toBeNull();
+    // The same two requests work on the approved phone, so the refusals above are real.
+    expect((await call('PUT', '/v1/me/push-token', first.token, { token: 'x'.repeat(40) })).status).toBe(204);
+    expect((await call('POST', '/v1/me/delete-account', first.token, { confirm: true })).status).toBe(204);
   });
 
   it('rejecting a sign-in ends only that one', async () => {

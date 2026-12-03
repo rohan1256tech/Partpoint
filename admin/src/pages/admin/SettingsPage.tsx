@@ -52,10 +52,10 @@ function SettingsForm({ saved }: { saved: PlatformSettings }) {
           />
           <RupeeInput
             label="Minimum order value"
-            description="Smallest cart a retailer can check out. 0 = no minimum."
+            description="Smallest cart a retailer can check out (value of the items, before coupons and the delivery fee). At least ₹500."
             max={100000}
             paise={form.minOrderPaise}
-            onPaise={(p) => setForm({ ...form, minOrderPaise: p ?? 0 })}
+            onPaise={(p) => setForm({ ...form, minOrderPaise: p ?? 50_000 })}
           />
           <Group justify="flex-end">
             <Button variant="default" disabled={!dirty} onClick={() => setForm(saved)}>

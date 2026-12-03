@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "arriving_notified_at" timestamp with time zone;

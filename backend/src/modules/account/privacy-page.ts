@@ -66,11 +66,12 @@ export function privacyPage(o: PrivacyPageOptions): string {
     <tr><td>Shop or business name, GSTIN (optional), business address (wholesalers), vehicle type and number (delivery partners)</td><td>To check that accounts belong to real businesses, and for GST invoices</td></tr>
     <tr><td>Delivery addresses with a contact name and phone number</td><td>To deliver your orders</td></tr>
     <tr><td>Orders, invoices, payments recorded, delivery status, ratings and reviews</td><td>To run the marketplace, issue GST invoices, settle payments to sellers and riders, and resolve disputes</td></tr>
+    <tr><td>Pay Later accounts: credit limit, bills, due dates and payments</td><td>To offer Pay Later and keep payment records. The wholesaler fulfilling a Pay Later order also sees that order's bill and payment status</td></tr>
     <tr><td>The stock and supply prices that wholesalers enter</td><td>To choose which wholesaler fulfils each order</td></tr>
     <tr><td>A random identifier created by the app, a push-notification token, the app version, and IP addresses in security logs</td><td>To keep your account secure, sign you out of lost devices, and send you notifications</td></tr>
   </table>
   <p><strong>We do not collect</strong> your location, contacts, SMS messages, call logs, photos other than ones you choose to upload, or an advertising ID.
-     The apps show no advertising and we do not sell personal data. Sign-in codes are filled in from the SMS by your keyboard; the apps cannot read your messages.
+     The apps show no advertising and we do not sell personal data.
      When a delivery partner taps "Navigate", the address is opened in Google Maps, which works under Google's own privacy policy.</p>
 
   <h2>Who can see your data</h2>

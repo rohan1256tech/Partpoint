@@ -152,7 +152,7 @@ describe('banners', () => {
 
 describe('reviews and moderation', () => {
   it('lets a retailer review products of a delivered order and keeps the rating current', async () => {
-    const pending = await placedOrder(1);
+    const pending = await placedOrder(2);
     const early = await http.put(`/v1/orders/${pending}/reviews/${productId}`, retailer.token, { rating: 5 });
     expect(early.json().code).toBe('NOT_DELIVERED');
 
@@ -265,7 +265,7 @@ describe('dashboard and reports', () => {
     await signIn(t, 'retailer', { status: 'pending' });
     await deliveredOrder(5);
     await placedOrder(2);
-    const cancelled = await placedOrder(1);
+    const cancelled = await placedOrder(2);
     await http.post(`/v1/orders/${cancelled}/cancel`, retailer.token);
 
     const d = (await http.get('/v1/admin/dashboard', admin)).json();

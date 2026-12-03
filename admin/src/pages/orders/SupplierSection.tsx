@@ -46,6 +46,7 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
     <Stack gap="sm">
       <Group justify="space-between">
         <Text fw={600}>Choose who fulfils this order</Text>
+        {o.paymentMethod !== 'pay_later' && (
         <SegmentedControl
           size="xs"
           value={mode}
@@ -55,6 +56,7 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
             { value: 'split', label: 'Split by item' },
           ]}
         />
+        )}
       </Group>
       <Text size="sm" c="dimmed">
         Deliver to {data.deliveryArea.city}, {data.deliveryArea.pincode}. The retailer only ever sees Sakshay Connect.
@@ -74,12 +76,14 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
             </Alert>
           ) : (
             <Alert color="orange" title="No single wholesaler has everything">
-              Split the order by item, or ask a wholesaler to update their stock.
+              {o.paymentMethod === 'pay_later'
+                ? 'Ask a linked wholesaler to update their stock, link another one in Pay Later, or change this to a normal order.'
+                : 'Split the order by item, or ask a wholesaler to update their stock.'}
             </Alert>
           )}
           {data.wholesalers.length === 0 ? (
             <Text size="sm" c="dimmed">
-              No wholesaler stocks these items yet.
+              {o.paymentMethod === 'pay_later' ? 'No linked wholesaler stocks these items.' : 'No wholesaler stocks these items yet.'}
             </Text>
           ) : (
             <Table fz="sm" verticalSpacing={6}>

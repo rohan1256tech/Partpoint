@@ -278,7 +278,8 @@ fun MoneyRow(label: String, paise: Long, bold: Boolean = false, freeWhenZero: Bo
 
 // ------------------------------------------------------------------------------------- checkout
 
-data class CheckoutData(val addresses: List<Address>)
+/** [payLater] is null when it could not be checked; normal payment still works. */
+data class CheckoutData(val addresses: List<Address>, val payLater: PayLaterQuote?)
 
 @HiltViewModel
 class CheckoutViewModel @Inject constructor(private val api: ShopApi, val cart: CartStore) : LoadingViewModel<CheckoutData>() {
@@ -289,11 +290,24 @@ class CheckoutViewModel @Inject constructor(private val api: ShopApi, val cart: 
         reload()
     }
 
-    override suspend fun fetch() = CheckoutData(api.addresses().items)
+    override suspend fun fetch() = CheckoutData(api.addresses().items, quote())
+
+    private suspend fun quote(): PayLaterQuote? = try {
+        apiCall { api.payLaterQuote(cart.couponCode.value) }
+    } catch (_: ApiException) {
+        null
+    }
+
+    /** After Pay Later was refused, show the current terms or the reason. */
+    suspend fun refreshQuote() {
+        val fresh = quote()
+        update { it.copy(payLater = fresh) }
+    }
 
     /** Places the order with Sakshay Connect; returns it for the confirmation screen. */
-    suspend fun place(addressId: String): PlacedOrder {
-        val placed = apiCall { api.placeOrder(PlaceOrderBody(addressId, idempotencyKey, cart.couponCode.value)) }
+    suspend fun place(addressId: String, payLaterDays: Int?): PlacedOrder {
+        val method = if (payLaterDays == null) "normal" else "pay_later"
+        val placed = apiCall { api.placeOrder(PlaceOrderBody(addressId, idempotencyKey, cart.couponCode.value, method, payLaterDays)) }
         cart.clearLocal()
         return placed.orders.first()
     }
@@ -312,6 +326,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
     val cart by vm.cart.cart.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var wantsPayLater by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -329,6 +344,9 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
             is Load.Failed -> `in`.partpoint.core.ui.ErrorState(s.message) { vm.reload() }
             is Load.Ready -> {
                 val addresses = s.data.addresses
+                val quote = s.data.payLater
+                val payLaterDays = quote?.takeIf { it.allowed }?.dueDays
+                val payLater = wantsPayLater && payLaterDays != null
                 LaunchedEffect(addresses) { if (selected == null) selected = (addresses.firstOrNull { it.isDefault } ?: addresses.firstOrNull())?.id }
                 Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -368,12 +386,18 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                         }
                         item { Totals(cart) }
                         item {
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Text(
-                                    "Payment: pay on delivery or as agreed with Sakshay Connect. Online payment is coming soon.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(12.dp),
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("How do you want to pay?", style = MaterialTheme.typography.titleMedium)
+                                PaymentChoice("Pay normally", "Pay on delivery or as agreed with Sakshay Connect.", selected = !payLater, enabled = true) { wantsPayLater = false }
+                                PaymentChoice(
+                                    "Pay later",
+                                    when {
+                                        payLaterDays != null -> "Pay Sakshay Connect within $payLaterDays days of delivery."
+                                        else -> quote?.reason ?: "Pay Later could not be checked. Go back and try again to use it."
+                                    },
+                                    selected = payLater,
+                                    enabled = payLaterDays != null,
+                                ) { wantsPayLater = true }
                             }
                         }
                     }
@@ -381,7 +405,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                         Column(Modifier.navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ErrorText(error)
                             PrimaryButton(
-                                "Place order · ${rupees(cart.totalPaise)}",
+                                (if (payLater) "Place Pay Later order" else "Place order") + " · ${rupees(cart.totalPaise)}",
                                 enabled = selected != null && cart.canCheckout,
                                 loading = busy,
                                 onClick = {
@@ -390,9 +414,10 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                                         busy = true
                                         error = null
                                         try {
-                                            onPlaced(vm.place(addressId))
+                                            onPlaced(vm.place(addressId, if (payLater) payLaterDays else null))
                                         } catch (e: ApiException) {
                                             error = e.message
+                                            if (e is ApiException.Http && e.code.startsWith("PAY_LATER")) vm.refreshQuote()
                                         } finally {
                                             busy = false
                                         }
