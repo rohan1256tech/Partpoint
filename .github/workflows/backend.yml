@@ -115,7 +115,8 @@ jobs:
           tags: ${{ env.IMAGE_NAME }}:ci
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=backend
-          cache-to: type=gha,scope=backend,mode=max
+          # Speeds up later builds. Optional: pull request checks may not save it, and that must not fail them.
+          cache-to: type=gha,scope=backend,mode=max,ignore-error=true
 
       - name: Boot test (migrate, start, /health)
         env:
