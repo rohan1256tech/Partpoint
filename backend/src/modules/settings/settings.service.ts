@@ -3,6 +3,9 @@ import type { Database } from '../../db/index.js';
 import { settings } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 
+/** No order can be smaller than this (₹500 of goods, before coupons and the delivery fee). */
+export const MIN_ORDER_FLOOR_PAISE = 50_000;
+
 /** Platform-wide settings, editable by the admin. Every key has a safe default. */
 export const SettingsSchema = z.object({
   /** Platform commission on goods value, in basis points (500 = 5%). A wholesaler can have an override. */
@@ -10,7 +13,7 @@ export const SettingsSchema = z.object({
   /** Delivery fee charged per wholesaler order, in paise. */
   deliveryFeePaise: z.number().int().min(0).max(100_000),
   /** Smallest order value per wholesaler, in paise (0 = no minimum). */
-  minOrderPaise: z.number().int().min(0).max(10_000_000),
+  minOrderPaise: z.number().int().min(MIN_ORDER_FLOOR_PAISE, 'The minimum order cannot be below ₹500').max(10_000_000),
   /** What a delivery partner earns per delivered order, in paise. */
   deliveryEarningPaise: z.number().int().min(0).max(100_000),
 });
@@ -20,7 +23,7 @@ export const settingsPatch = SettingsSchema.partial().strict();
 export const DEFAULT_SETTINGS: PlatformSettings = {
   commissionBps: 500,
   deliveryFeePaise: 0,
-  minOrderPaise: 0,
+  minOrderPaise: MIN_ORDER_FLOOR_PAISE,
   deliveryEarningPaise: 0,
 };
 
@@ -35,6 +38,10 @@ export class SettingsService {
     if (this.cache && Date.now() - this.cache.at < CACHE_MS) return this.cache.value;
     const rows = await this.db.select().from(settings);
     const stored = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    // A value saved before the ₹500 floor existed is raised to it. Otherwise one invalid value
+    // would make every other saved setting (rider pay, fees) fall back to its default.
+    const min = Number(stored.minOrderPaise ?? MIN_ORDER_FLOOR_PAISE);
+    stored.minOrderPaise = Number.isFinite(min) ? Math.max(MIN_ORDER_FLOOR_PAISE, min) : MIN_ORDER_FLOOR_PAISE;
     const merged = SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...stored });
     const value = merged.success ? merged.data : DEFAULT_SETTINGS;
     this.cache = { at: Date.now(), value };

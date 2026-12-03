@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { auditLogs, coupons, productVariants, supplierOffers } from '../src/db/schema.js';
+import { auditLogs, coupons, productVariants, settings, supplierOffers } from '../src/db/schema.js';
 import { allocate, couponDiscount, marginFor, orderTotals, splitTotals } from '../src/modules/orders/pricing.js';
 import { partNumber } from '../src/modules/orders/orders.service.js';
 import { api, catalogProduct, createTestApp, forward, resetDb, signIn, supply, type TestContext } from './helpers.js';
@@ -499,5 +499,30 @@ describe('order lifecycle and access', () => {
     const [log] = await t.db.select().from(auditLogs).where(eq(auditLogs.action, 'order.cancelByAdmin'));
     expect(log?.entityId).toBe(id);
     expect(await stockOf(w1.id, display)).toBe(120);
+  });
+});
+
+describe('minimum order', () => {
+  it('is ₹500 of goods by default, and cannot be set lower', async () => {
+    const t = await createTestApp();
+    await resetDb(t.db);
+    const http = api(t);
+    const admin = (await signIn(t, 'admin')).token;
+    expect((await http.get('/v1/admin/settings', admin)).json().minOrderPaise).toBe(50_000);
+    const lower = await http.patch('/v1/admin/settings', admin, { minOrderPaise: 49_999 });
+    expect(lower.statusCode).toBe(400);
+    expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 80_000 })).json().minOrderPaise).toBe(80_000);
+  });
+
+  it('raises an old saved minimum below ₹500 without losing the other settings', async () => {
+    const t = await createTestApp();
+    await resetDb(t.db);
+    const http = api(t);
+    const admin = (await signIn(t, 'admin')).token;
+    await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
+    // As saved by an older version, which allowed any value.
+    await t.db.insert(settings).values({ key: 'minOrderPaise', value: 0 }).onConflictDoUpdate({ target: settings.key, set: { value: 0 } });
+    const fresh = await createTestApp();
+    expect((await api(fresh).get('/v1/admin/settings', admin)).json()).toMatchObject({ minOrderPaise: 50_000, deliveryEarningPaise: 3_000 });
   });
 });
