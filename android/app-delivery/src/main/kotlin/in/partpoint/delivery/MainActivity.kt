@@ -64,13 +64,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Opened from a notification: remember which order to show.
-        push.handleLaunch(intent)
+        handle(intent)
         enableEdgeToEdge()
         setContent { PartpointTheme { Root() } }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: android.content.Intent?) {
+        // A job offer opened from the lock screen: show over it and wake the screen, like a call.
+        if (intent?.getStringExtra(`in`.partpoint.core.auth.push.EXTRA_TYPE) == "job") {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         push.handleLaunch(intent)
     }
 }

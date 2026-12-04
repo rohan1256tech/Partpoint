@@ -164,21 +164,25 @@ export class ReportsService {
     );
   }
 
-  /** A wholesaler's delivered sales in the range (by delivery date), per product. */
+  /**
+   * A wholesaler's delivered sales in the range (by delivery date), per product. Amounts are what
+   * the wholesaler is paid (supply value), never Partpoint's selling price or margin.
+   */
   async wholesalerSales(wholesalerId: string, from: string, to: string) {
     const { start, end } = istDateRange(from, to);
     const [[totals], products] = await Promise.all([
       this.db
         .execute<{ orders: number; goods: string; commission: string }>(sql`
-          SELECT count(*)::int AS orders, COALESCE(sum(subtotal_paise - discount_paise), 0) AS goods,
-                 COALESCE(sum(commission_paise), 0) AS commission
+          SELECT count(*)::int AS orders,
+                 COALESCE(sum(subtotal_paise - discount_paise - commission_paise), 0) AS goods,
+                 0 AS commission
           FROM orders WHERE wholesaler_id = ${wholesalerId} AND status = 'delivered'
             AND delivered_at >= ${start} AND delivered_at < ${end}`)
         .then((r) => r.rows),
       this.db
         .execute<{ product_id: string; name: string; variant: string; qty: string; sales: string }>(sql`
           SELECT oi.product_id, max(oi.product_name) AS name, oi.variant_name AS variant,
-                 sum(oi.qty) AS qty, sum(oi.line_total_paise) AS sales
+                 sum(oi.qty) AS qty, sum(COALESCE(oi.supply_unit_price_paise, 0) * oi.qty) AS sales
           FROM order_items oi JOIN orders o ON o.id = oi.order_id
           WHERE o.wholesaler_id = ${wholesalerId} AND o.status = 'delivered'
             AND o.delivered_at >= ${start} AND o.delivered_at < ${end}

@@ -308,13 +308,14 @@ describe('dashboard and reports', () => {
     const report = (await http.get(`/v1/wholesaler/reports/sales?from=${today}&to=${today}`, wholesaler.token)).json();
     expect(report).toMatchObject({
       deliveredOrders: 1,
-      goodsPaise: 200_000,
-      commissionPaise: 10_000,
+      // What the wholesaler is paid, never Partpoint's selling price (₹2,000) or margin.
+      goodsPaise: 190_000,
+      commissionPaise: 0,
       netPaise: 190_000,
-      products: [{ name: '20W USB-C Fast Charger', variant: 'White', qty: 5, salesPaise: 200_000 }],
+      products: [{ name: '20W USB-C Fast Charger', variant: 'White', qty: 5, salesPaise: 190_000 }],
     });
     const csv = await http.get(`/v1/wholesaler/reports/sales?from=${today}&to=${today}&format=csv`, wholesaler.token);
-    expect(csv.body).toContain('20W USB-C Fast Charger,White,5,2000.00');
+    expect(csv.body).toContain('20W USB-C Fast Charger,White,5,1900.00');
 
     // Another wholesaler sees nothing of it.
     const other = await signIn(t, 'wholesaler');

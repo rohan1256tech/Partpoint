@@ -1,5 +1,15 @@
 package `in`.partpoint.app.shop
 
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.SecondaryButton
 import androidx.compose.foundation.layout.imePadding
 import `in`.partpoint.core.ui.Load
@@ -24,6 +34,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.Receipt
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -166,20 +178,26 @@ fun CartScreen(onBrowse: () -> Unit, onProduct: (String) -> Unit, onCheckout: ()
                     items(cart.lines, key = { it.variantId }) { line -> LineCard(line, vm, onProduct) }
                     if (cart.belowMinOrder) {
                         item {
-                            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.tertiaryContainer) {
+                            SectionCard(highlight = true) {
                                 Text(
-                                    "Add ${rupees((cart.minOrderPaise - cart.subtotalPaise).coerceAtLeast(0))} more to reach the ${rupees(cart.minOrderPaise)} minimum order.",
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    "Add ${rupees((cart.minOrderPaise - cart.subtotalPaise).coerceAtLeast(0))} more to place your order",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { (cart.subtotalPaise.toFloat() / cart.minOrderPaise.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                    color = `in`.partpoint.core.ui.BrandColors.Green,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                                )
+                                Text("Minimum order is ${rupees(cart.minOrderPaise)}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                     item { CouponBox(coupon, cart, vm::applyCoupon) }
                     item { Totals(cart) }
                     if (!cart.canCheckout) {
-                        item { Text("Fix the items marked above to continue.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                        item { NoticeBanner("Fix the items marked above to continue.", tone = Tone.Error) }
                     }
                 }
             }
@@ -189,7 +207,14 @@ fun CartScreen(onBrowse: () -> Unit, onProduct: (String) -> Unit, onCheckout: ()
 
 @Composable
 private fun LineCard(line: CartLine, vm: CartViewModel, onProduct: (String) -> Unit) {
-    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (issueText(line) != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+    ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             RemoteImage(line.thumbnailUrl, Modifier.size(76.dp), corner = 14.dp, fallback = partIcon(line.productName))
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -221,7 +246,7 @@ private fun LineCard(line: CartLine, vm: CartViewModel, onProduct: (String) -> U
 @Composable
 private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
     var code by rememberSaveable { mutableStateOf(applied ?: "") }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    SectionCard(title = "Offers and coupons", icon = Icons.Outlined.LocalOffer) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = code,
@@ -242,7 +267,7 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
             }
         }
         when {
-            cart.coupon != null -> Text("${cart.coupon.code} applied: you save ${rupees(cart.coupon.discountPaise)}", color = SavingGreen, style = MaterialTheme.typography.bodyMedium)
+            cart.coupon != null -> NoticeBanner("You save ${rupees(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
             cart.couponError != null && applied != null -> Text(cart.couponError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -250,16 +275,13 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
 
 @Composable
 private fun Totals(cart: Cart) {
-    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Bill details", style = MaterialTheme.typography.titleSmall)
-            MoneyRow("Items (${cart.itemCount})", cart.subtotalPaise)
-            if (cart.discountPaise > 0) MoneyRow("Coupon discount", -cart.discountPaise, color = SavingGreen)
-            MoneyRow("Delivery", cart.deliveryFeePaise, freeWhenZero = true)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            MoneyRow("To pay", cart.totalPaise, bold = true)
-            Text("Prices include GST. A GST invoice comes with your order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    SectionCard(title = "Bill details", icon = Icons.Outlined.Receipt) {
+        BillRow("Items (${cart.itemCount})", rupees(cart.subtotalPaise))
+        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + rupees(cart.discountPaise), valueColor = SavingGreen)
+        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else rupees(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
+        CardDivider()
+        BillRow("To pay", rupees(cart.totalPaise), emphasis = true)
+        Text("Prices include GST. A GST invoice comes with your order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -350,17 +372,22 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                 LaunchedEffect(addresses) { if (selected == null) selected = (addresses.firstOrNull { it.isDefault } ?: addresses.firstOrNull())?.id }
                 Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item { Text("Deliver to", style = MaterialTheme.typography.titleMedium) }
+                        item { CheckoutStep(1, "Deliver to") }
                         items(addresses, key = { it.id }) { a ->
+                            val on = a.id == selected
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (a.id == selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth().selectable(selected = a.id == selected, role = Role.RadioButton) { selected = a.id },
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (on) `in`.partpoint.core.ui.BrandColors.YellowSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    if (on) 2.dp else 1.dp,
+                                    if (on) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                ),
+                                modifier = Modifier.fillMaxWidth().selectable(selected = on, role = Role.RadioButton) { selected = a.id },
                             ) {
-                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(selected = a.id == selected, onClick = null)
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(selected = on, onClick = null)
                                     Column(Modifier.padding(start = 8.dp)) {
-                                        Text("${a.label} · ${a.contactName}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text("${a.label} · ${a.contactName}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                                         Text(a.oneLine(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(a.contactPhone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -381,13 +408,11 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                                 SecondaryButton(onClick = { adding = true }) { Text("Add a new address") }
                             }
                         }
-                        item {
-                            Text("Order summary", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                        }
+                        item { CheckoutStep(2, "Order summary") }
                         item { Totals(cart) }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("How do you want to pay?", style = MaterialTheme.typography.titleMedium)
+                                CheckoutStep(3, "How do you want to pay?")
                                 PaymentChoice("Pay normally", "Pay on delivery or as agreed with Sakshay Connect.", selected = !payLater, enabled = true) { wantsPayLater = false }
                                 PaymentChoice(
                                     "Pay later",
@@ -550,5 +575,18 @@ fun OrderPlacedScreen(orderNumber: String, totalPaise: Long, onViewOrders: () ->
             PrimaryButton("Track my order", onClick = onViewOrders)
             TextButton(onClick = onContinue) { Text("Continue shopping") }
         }
+    }
+}
+
+/** A numbered step heading on the checkout page. */
+@Composable
+private fun CheckoutStep(n: Int, title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (n > 1) 8.dp else 0.dp)) {
+        Surface(shape = androidx.compose.foundation.shape.CircleShape, color = `in`.partpoint.core.ui.BrandColors.Ink, modifier = Modifier.size(26.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("$n", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+            }
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 10.dp))
     }
 }

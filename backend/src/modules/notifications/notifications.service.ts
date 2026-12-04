@@ -1,10 +1,12 @@
-import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { deliveryProfiles, orders, pushTokens, users, wholesalerProfiles } from '../../db/schema.js';
 import type { PushMessage, PushSender } from '../../lib/push.js';
 
 type OrderStatus = (typeof orders.$inferSelect)['status'];
+
+const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN')}`;
 type ClientApp = (typeof pushTokens.$inferSelect)['app'];
 
 /** Who hears about each order status, and what they are told. No personal data goes into a push. */
@@ -73,7 +75,8 @@ export class NotificationService {
         await this.deliver(recipients, {
           title: rule.title,
           body: rule.body(o.orderNumber),
-          data: { type: 'order', orderId, status },
+          // The order number lets the app title and group the notification without a lookup.
+          data: { type: 'order', orderId, status, orderNumber: o.orderNumber },
         });
         if (extra.alsoNotify?.length) {
           await this.deliver(extra.alsoNotify, {
@@ -87,37 +90,87 @@ export class NotificationService {
   }
 
   /**
-   * Fire-and-forget: offers a packed order to every available rider ("Order ready for pickup").
-   * The first to take it in the app gets it. [except] = a rider who just gave it back.
+   * Fire-and-forget: offers a packed order to every available rider, as a ringing popup like a
+   * ride or food-delivery app. The first to take it in the app gets it. [except] = a rider who
+   * just gave it back. Only areas are sent, never addresses or phone numbers.
    */
   offerJob(orderId: string, except?: string): void {
     this.track(
       (async () => {
         const [o] = await this.db
-          .select({ orderNumber: orders.orderNumber, city: wholesalerProfiles.city })
+          .select({
+            orderNumber: orders.orderNumber,
+            status: orders.status,
+            partner: orders.deliveryPartnerId,
+            pay: orders.deliveryEarningPaise,
+            address: orders.addressSnapshot,
+            businessName: wholesalerProfiles.businessName,
+            city: wholesalerProfiles.city,
+            itemCount: sql<number>`(SELECT count(*)::int FROM order_items oi WHERE oi.order_id = ${orders.id})`,
+          })
           .from(orders)
           .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
           .where(eq(orders.id, orderId));
-        if (!o) return;
-        const riders = await this.db
-          .select({ id: users.id })
-          .from(users)
-          .innerJoin(deliveryProfiles, eq(deliveryProfiles.userId, users.id))
-          .where(
-            and(
-              eq(users.role, 'delivery'),
-              eq(users.status, 'approved'),
-              isNull(users.deletedAt),
-              eq(deliveryProfiles.isAvailable, true),
-              except ? ne(users.id, except) : undefined,
-            ),
-          );
-        await this.deliver(
-          riders.map((r) => r.id),
-          { title: 'Order ready for pickup', body: `${o.orderNumber}: pick up in ${o.city}. Tap to take it.`, data: { type: 'job', orderId } },
-        );
+        if (!o || o.status !== 'packed' || o.partner) return;
+        const pay = o.pay ?? (await this.defaultRiderPay());
+        const drop = o.address as { city?: string; pincode?: string };
+        const riders = await this.riders({ onlineOnly: true, except });
+        await this.deliver(riders, {
+          title: pay > 0 ? `New delivery · Earn ${rupees(pay)}` : 'New delivery near you',
+          body: `Pick up from ${o.businessName}, ${o.city}. Deliver to ${drop.city ?? ''} ${drop.pincode ?? ''}`.trim(),
+          data: {
+            type: 'job',
+            orderId,
+            orderNumber: o.orderNumber,
+            earningPaise: String(pay),
+            pickupName: o.businessName,
+            pickupCity: o.city,
+            dropCity: drop.city ?? '',
+            dropPincode: drop.pincode ?? '',
+            itemCount: String(o.itemCount),
+          },
+          // A job not seen within 10 minutes is probably taken; the app lists open jobs anyway.
+          ttlSeconds: 600,
+        });
       })(),
     );
+  }
+
+  /**
+   * Fire-and-forget: a job was taken, assigned or cancelled, so its offer disappears from every
+   * other rider's phone (notification and popup). [except] = the rider who now has it.
+   */
+  jobGone(orderId: string, except?: string): void {
+    this.track(
+      (async () => {
+        const riders = await this.riders({ onlineOnly: false, except });
+        await this.deliver(riders, { title: '', body: '', data: { type: 'job_gone', orderId }, silent: true, ttlSeconds: 600 });
+      })(),
+    );
+  }
+
+  private async riders(opts: { onlineOnly: boolean; except?: string | undefined }): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(deliveryProfiles, eq(deliveryProfiles.userId, users.id))
+      .where(
+        and(
+          eq(users.role, 'delivery'),
+          eq(users.status, 'approved'),
+          isNull(users.deletedAt),
+          opts.onlineOnly ? eq(deliveryProfiles.isAvailable, true) : undefined,
+          opts.except ? ne(users.id, opts.except) : undefined,
+        ),
+      );
+    return rows.map((r) => r.id);
+  }
+
+  /** Rider pay for older orders that have none of their own. Set once settings exist (app.ts). */
+  riderPayDefault: () => Promise<number> = () => Promise.resolve(0);
+
+  private async defaultRiderPay(): Promise<number> {
+    return this.riderPayDefault();
   }
 
   /** Resolves when every queued notification has finished (tests and graceful shutdown). */

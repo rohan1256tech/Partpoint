@@ -1,16 +1,32 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { importPKCS8, SignJWT } from 'jose';
 
-/** Order updates go to the "orders" channel; everything else (approvals, announcements) to "general". */
-export function androidChannel(data: Record<string, string>): 'orders' | 'general' {
-  return data.type === 'order' ? 'orders' : 'general';
-}
-
 export interface PushMessage {
   title: string;
   body: string;
   /** Deep-link data for the app, e.g. { type: 'order', orderId }. */
   data: Record<string, string>;
+  /** Nothing to show: the app acts on [data] quietly (e.g. withdraws a taken job offer). */
+  silent?: boolean;
+  /** Drop the message if the phone is offline for longer (a job offer goes stale). */
+  ttlSeconds?: number;
+}
+
+/**
+ * The FCM message for a push. Data-only, so the app always builds the notification itself:
+ * with action buttons, a ringing full-screen job offer for riders, and the right screen to open.
+ * Title and body travel in the data. Requires app builds that read them from there.
+ */
+export function fcmMessage(token: string, message: PushMessage) {
+  const data = message.silent ? message.data : { ...message.data, title: message.title, body: message.body };
+  return {
+    token,
+    data,
+    android: {
+      priority: 'high',
+      ...(message.ttlSeconds ? { ttl: `${message.ttlSeconds}s` } : {}),
+    },
+  };
 }
 
 /** 'invalid_token' means the app was uninstalled or the token rotated; the caller should forget it. */
@@ -68,15 +84,7 @@ export class FcmSender implements PushSender {
     const res = await fetch(`https://fcm.googleapis.com/v1/projects/${this.sa.project_id}/messages:send`, {
       method: 'POST',
       headers: { authorization: `Bearer ${await this.accessToken()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        message: {
-          token,
-          notification: { title: message.title, body: message.body },
-          data: message.data,
-          // Channel ids match the Android apps' notification channels (users can mute each one).
-          android: { priority: 'high', notification: { channel_id: androidChannel(message.data) } },
-        },
-      }),
+      body: JSON.stringify({ message: fcmMessage(token, message) }),
       signal: AbortSignal.timeout(10_000),
     });
     if (res.ok) return 'sent';

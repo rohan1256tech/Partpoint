@@ -173,6 +173,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   await app.register(adminCatalogRoutes, { prefix: '/v1/admin', ...catalog });
 
   const settings = new SettingsService(db);
+  notifications.riderPayDefault = async () => (await settings.get()).deliveryEarningPaise;
   const addresses = new AddressesService(db);
   const coupons = new CouponsService();
   const cart = new CartService(db, images, settings, coupons);

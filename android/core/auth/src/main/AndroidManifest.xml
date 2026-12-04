@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
+        <receiver
+            android:name="in.partpoint.core.auth.push.JobSkipReceiver"
+            android:exported="false" />
+
         <service
             android:name="in.partpoint.core.auth.push.PartpointMessagingService"
             android:exported="false">

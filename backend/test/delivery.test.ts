@@ -203,10 +203,13 @@ describe('open jobs (first rider to take it gets it)', () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
     const id = await packedOrder();
     await t.pushes();
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['Order ready for pickup']);
-    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['Order ready for pickup']);
-    const offer = t.push.sent.find((p) => p.message.title === 'Order ready for pickup')?.message;
-    expect(offer?.data).toEqual({ type: 'job', orderId: id });
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · Earn ₹30']);
+    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · Earn ₹30']);
+    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · Earn ₹30')?.message;
+    expect(offer?.data).toMatchObject({ type: 'job', orderId: id, earningPaise: '3000', dropCity: 'Nashik', itemCount: '1' });
+    expect(offer?.ttlSeconds).toBe(600);
+    // Areas only in the popup: no street address or phone numbers.
+    expect(JSON.stringify(offer)).not.toMatch(/Gandhi Market|9876543210/);
 
     const jobs = (await http.get('/v1/delivery/jobs', other.token)).json().items;
     expect(jobs).toHaveLength(1);
@@ -224,6 +227,12 @@ describe('open jobs (first rider to take it gets it)', () => {
     const winner = results.find((r) => r.statusCode === 200)?.json();
     expect(winner).toMatchObject({ status: 'assigned', deliveryAccepted: true, address: { line1: 'Shop 4, Gandhi Market' } });
     expect((await http.get('/v1/delivery/jobs', other.token)).json().items).toEqual([]);
+    // The loser's popup is withdrawn, quietly.
+    await t.pushes();
+    const loserToken = loser === results[0] ? 'rider-device-token-0000000001' : 'other-rider-device-token-0001';
+    expect(t.push.sent.filter((p) => p.token === loserToken && p.message.silent).map((p) => p.message.data)).toEqual([
+      { type: 'job_gone', orderId: id },
+    ]);
 
     const admin_ = (await http.get(`/v1/admin/orders/${id}`, admin)).json();
     expect(admin_.timeline.at(-1).note).toMatch(/^Taken by /);
@@ -256,9 +265,9 @@ describe('push notifications', () => {
 
     expect(t.push.titlesFor('wholesaler-device-token-0001')).toEqual(['New order']);
     expect(t.push.titlesFor('retailer-device-token-000001')).toEqual(['Order confirmed', 'Order packed']);
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['Order ready for pickup', 'New delivery']);
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery near you', 'New delivery']);
     const msg = t.push.sent.find((s) => s.message.title === 'New delivery')?.message;
-    expect(msg?.data).toEqual({ type: 'order', orderId: id, status: 'assigned' });
+    expect(msg?.data).toEqual({ type: 'order', orderId: id, status: 'assigned', orderNumber: expect.any(String) });
     // No personal data in pushes: just the order number.
     expect(msg?.body).toMatch(/^SC-\d{8}-\d{6} is assigned to you$/);
   });

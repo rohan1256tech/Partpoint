@@ -1,4 +1,5 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import { forbidden } from '../../lib/errors.js';
 import { parse } from '../../lib/validate.js';
 import type { Storage } from '../../lib/storage.js';
 import { currentUser, type Authenticate } from '../../plugins/auth.js';
@@ -47,9 +48,14 @@ export const catalogRoutes: FastifyPluginAsync<Deps> = async (app, { products, t
     return { items: await taxonomy.activeBrands() };
   });
 
-  app.get('/products', async (req) => products.browse(parse(browseQuery, req.query)));
+  // Retail prices are for retailers. A wholesaler sees the catalog through /v1/wholesaler/catalog,
+  // which shows only their own supply price.
+  const retailOnly = async (req: FastifyRequest) => {
+    if (currentUser(req).role === 'wholesaler') throw forbidden('WRONG_APP', 'Use your stock screen to see products');
+  };
+  app.get('/products', { preHandler: retailOnly }, async (req) => products.browse(parse(browseQuery, req.query)));
 
-  app.get('/products/:id', async (req) => products.getPublic(parse(idParams, req.params).id));
+  app.get('/products/:id', { preHandler: retailOnly }, async (req) => products.getPublic(parse(idParams, req.params).id));
 };
 
 /** Mounted at /v1/wholesaler/catalog. The catalog a wholesaler supplies, and their offers. */

@@ -70,9 +70,6 @@ const MAX_FAILED_LOGINS = 10;
 const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
 
 export class AuthService {
-  /** Wrong passwords per account, on top of the per-IP limits. In memory: there is one API process. */
-  private readonly failedLogins = new Map<string, { count: number; resetAt: number }>();
-
   constructor(
     private readonly db: Database,
     private readonly otp: OtpService,
@@ -83,6 +80,20 @@ export class AuthService {
     private readonly log: FastifyBaseLogger,
     private readonly secretBox: SecretBox,
   ) {}
+
+  /** Adds this attempt to the account's count for the current window and returns the new count. */
+  private async countLoginAttempt(userId: string): Promise<number> {
+    const expired = sql`(${users.failedLoginsResetAt} IS NULL OR ${users.failedLoginsResetAt} <= now())`;
+    const [row] = await this.db
+      .update(users)
+      .set({
+        failedLogins: sql`CASE WHEN ${expired} THEN 1 ELSE LEAST(${users.failedLogins} + 1, 32000) END`,
+        failedLoginsResetAt: sql`CASE WHEN ${expired} THEN now() + make_interval(secs => ${FAILED_LOGIN_WINDOW_MS / 1000}) ELSE ${users.failedLoginsResetAt} END`,
+      })
+      .where(eq(users.id, userId))
+      .returning({ n: users.failedLogins });
+    return row?.n ?? 0;
+  }
 
   // ---------------------------------------------------------------- phone OTP
 
@@ -164,17 +175,14 @@ export class AuthService {
       await burnPasswordCheck(input.password);
       throw invalid();
     }
-    const now = Date.now();
-    const known = this.failedLogins.get(user.id);
-    const failed = known && known.resetAt > now ? known : { count: 0, resetAt: now + FAILED_LOGIN_WINDOW_MS };
-    if (failed.count >= MAX_FAILED_LOGINS) {
+    // Wrong passwords per account, on top of the per-IP limits. Counted in the database before the
+    // slow check, in one statement, so parallel guesses, restarts and extra API containers cannot
+    // slip past the limit.
+    if ((await this.countLoginAttempt(user.id)) > MAX_FAILED_LOGINS) {
       throw tooManyRequests('TOO_MANY_LOGINS', 'Too many wrong passwords. Try again in 15 minutes');
     }
-    // Counted before the slow check, so parallel guesses cannot slip past the limit.
-    failed.count++;
-    this.failedLogins.set(user.id, failed);
     if (!(await verifyPassword(user.passwordHash, input.password))) throw invalid();
-    this.failedLogins.delete(user.id);
+    await this.db.update(users).set({ failedLogins: 0, failedLoginsResetAt: null }).where(eq(users.id, user.id));
 
     this.assertCanSignIn(user, input.app);
     const tokens = await this.sessions.create(user, ctx(input, meta), { needsApproval: true });

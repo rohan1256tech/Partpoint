@@ -213,6 +213,8 @@ export interface OrderSummary {
   /** Null while the order waits for the admin to choose a wholesaler. */
   wholesaler: { id: string; businessName: string } | null;
   retailer: { id: string; shopName: string };
+  /** Waiting for a wholesaler again because the last one handed it back. */
+  handedBack?: boolean;
   createdAt: string;
 }
 
@@ -238,6 +240,8 @@ export interface OrderDetail extends OrderSummary {
   commissionPaise: number | null;
   /** What Sakshay Connect pays the wholesaler(s). */
   supplyTotalPaise: number | null;
+  /** What the rider earns for delivering it. */
+  riderPayPaise?: number | null;
   address: Address;
   items: {
     id: string;

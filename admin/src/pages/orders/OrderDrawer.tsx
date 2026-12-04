@@ -19,6 +19,7 @@ import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { DeliveryPartner, OrderDetail } from '../../api/types';
 import { dateTime, rupees } from '../../lib/format';
+import { RupeeInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 import { OrderStatusBadge } from './OrderStatusBadge';
 import { ADMIN_CANCELLABLE, ASSIGNABLE, DELIVERY_OTP_MAX_ATTEMPTS, INVOICED, ORDER_STATUS_LABEL } from './orderStatus';
@@ -33,6 +34,8 @@ export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string |
     queryKey: ['order', orderId],
     queryFn: () => api.get<OrderDetail>(`/v1/admin/orders/${orderId}`),
     enabled: !!orderId,
+    // Stays current while open: wholesalers and riders move orders along from their phones.
+    refetchInterval: 20_000,
   });
   const o = detail.data;
 
@@ -212,6 +215,10 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
   );
 }
 
+function minutesSince(iso: string | undefined): number | null {
+  return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 60_000) : null;
+}
+
 function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string[][] }) {
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const partners = useQuery({
@@ -231,6 +238,17 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
     invalidate,
   });
   const locked = (o.deliveryOtpAttempts ?? 0) >= DELIVERY_OTP_MAX_ATTEMPTS;
+  // Rider pay can change until a rider has the job; raising it on a packed order re-offers it.
+  const payEditable = !o.deliveryPartner && ['forwarded', 'accepted', 'packed'].includes(o.status);
+  const [pay, setPay] = useState<number | null>(null);
+  const setRiderPay = useAction({
+    run: () => api.put<OrderDetail>(`/v1/admin/orders/${o.id}/rider-pay`, { riderPayPaise: pay }),
+    success: (r: OrderDetail) =>
+      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider pay raised. Riders were told again' : 'Rider pay updated',
+    invalidate,
+    onDone: () => setPay(null),
+  });
+  const waitingMin = o.status === 'packed' && !o.deliveryPartner ? minutesSince(o.timeline.findLast((e) => e.status === 'packed')?.at) : null;
 
   return (
     <Stack gap="xs">
@@ -247,6 +265,30 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
             ? 'Offered to every available rider in the delivery app; the first to take it gets it. You can also assign one yourself.'
             : 'No rider assigned.'}
         </Text>
+      )}
+      {waitingMin !== null && waitingMin >= 10 && (
+        <Alert color="orange" title={`No rider has taken it for ${waitingMin} minutes`}>
+          Assign a rider yourself, or raise the rider pay to offer it again.
+        </Alert>
+      )}
+      {o.riderPayPaise != null && (
+        <Group align="flex-end" gap="sm">
+          {payEditable ? (
+            <>
+              <RupeeInput label="Rider pay" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
+              <Button
+                variant="default"
+                onClick={() => setRiderPay.mutate(undefined)}
+                disabled={pay === null || pay === o.riderPayPaise}
+                loading={setRiderPay.isPending}
+              >
+                Save pay
+              </Button>
+            </>
+          ) : (
+            <Text size="sm">Rider earns {rupees(o.riderPayPaise)} for this delivery</Text>
+          )}
+        </Group>
       )}
       {locked && (
         <Alert color="orange" title="Delivery code locked">

@@ -1,5 +1,5 @@
-import { Alert, Badge, Button, Group, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Textarea, TextInput, Title } from '@mantine/core';
-import { IconSpeakerphone } from '@tabler/icons-react';
+import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Textarea, TextInput, Title } from '@mantine/core';
+import { IconSpeakerphone, IconTrash } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
@@ -31,6 +31,7 @@ export function AnnouncementsPage() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState<Announcement | null>(null);
   const history = useQuery({ queryKey: ['announcements'], queryFn: () => api.get<{ items: Announcement[] }>('/v1/admin/announcements') });
 
   const send = useAction({
@@ -43,6 +44,13 @@ export function AnnouncementsPage() {
       setBody('');
       setConfirming(false);
     },
+  });
+
+  const remove = useAction({
+    run: (a: Announcement) => api.del<void>(`/v1/admin/announcements/${a.id}`),
+    success: 'Announcement deleted',
+    invalidate: [['announcements']],
+    onDone: () => setDeleting(null),
   });
 
   const valid = title.trim().length >= 3 && body.trim().length >= 3;
@@ -130,6 +138,7 @@ export function AnnouncementsPage() {
               <Table.Th>Message</Table.Th>
               <Table.Th ta="right">Accounts</Table.Th>
               <Table.Th ta="right">Devices</Table.Th>
+              <Table.Th />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -147,11 +156,36 @@ export function AnnouncementsPage() {
                 </Table.Td>
                 <Table.Td ta="right">{count(a.recipients)}</Table.Td>
                 <Table.Td ta="right">{count(a.devices)}</Table.Td>
+                <Table.Td>
+                  <ActionIcon variant="subtle" color="red" aria-label="Delete announcement" onClick={() => setDeleting(a)}>
+                    <IconTrash size={16} />
+                  </ActionIcon>
+                </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
         </Table>
       )}
+
+      <Modal opened={!!deleting} onClose={() => setDeleting(null)} title="Delete this announcement?">
+        <Stack>
+          <Text size="sm">
+            It is removed from this list, and from the notification tray of phones that still show it. People who already opened it have
+            seen it.
+          </Text>
+          <Text size="sm" fw={600}>
+            {deleting?.title}
+          </Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setDeleting(null)}>
+              Keep it
+            </Button>
+            <Button color="red" onClick={() => deleting && remove.mutate(deleting)} loading={remove.isPending}>
+              Delete
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       <Modal opened={confirming} onClose={() => setConfirming(false)} title="Send this announcement?">
         <Stack>

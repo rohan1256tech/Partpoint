@@ -39,5 +39,7 @@ export const forwardBody = z
   .object({
     wholesalerId: z.uuid().optional(),
     assignments: z.array(z.object({ itemId: z.uuid(), wholesalerId: z.uuid() })).max(100).optional(),
+    /** What the rider earns for delivering it (each part, when split). Defaults to the setting. */
+    riderPayPaise: z.number().int().min(0).max(100_000).optional(),
   })
   .refine((b) => b.wholesalerId || b.assignments?.length, 'Choose a wholesaler');

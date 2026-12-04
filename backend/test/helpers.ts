@@ -20,7 +20,8 @@ export class FakePush implements PushSender {
     return 'sent';
   }
   titlesFor(token: string): string[] {
-    return this.sent.filter((s) => s.token === token).map((s) => s.message.title);
+    // Silent pushes (e.g. withdrawing a taken job) show nothing, so they have no title.
+    return this.sent.filter((s) => s.token === token && !s.message.silent).map((s) => s.message.title);
   }
 }
 

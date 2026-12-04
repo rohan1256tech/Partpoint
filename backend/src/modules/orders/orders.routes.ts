@@ -65,7 +65,7 @@ export const wholesalerOrderRoutes: FastifyPluginAsync<Deps> = async (app, { ord
   app.post('/:id/accept', async (req) => orders.transition('wholesaler', me(req), id(req), 'accept', null, req.ip));
   app.post('/:id/pack', async (req) => orders.transition('wholesaler', me(req), id(req), 'pack', null, req.ip));
   /** Can't fulfil it: the order goes back to Partpoint, which forwards it to another wholesaler. */
-  app.post('/:id/reject', async (req) => orders.handBack(me(req), id(req), parse(reasonBody, req.body).reason));
+  app.post('/:id/reject', async (req) => orders.handBack(me(req), id(req), parse(reasonBody, req.body).reason, req.ip));
 };
 
 /** Mounted at /v1/admin. All orders, and platform settings. */

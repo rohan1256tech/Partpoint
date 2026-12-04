@@ -76,7 +76,8 @@ export interface VariantView {
   name: string;
   sku: string | null;
   mrpPaise: number;
-  pricePaise: number;
+  /** Partpoint's selling price. Left out for wholesalers, who see only their own supply price. */
+  pricePaise?: number;
   /** Units buyers can order now. */
   stockQty: number;
   minOrderQty: number;
@@ -444,7 +445,7 @@ export class ProductsService {
         partNumber: r.part_number,
         brandName: r.brand_name,
         categoryName: r.category_name,
-        minPricePaise: r.min_price_paise === null ? null : Number(r.min_price_paise),
+        minPricePaise: r.min_price_paise === null || viewer.kind === 'supplier' ? null : Number(r.min_price_paise),
         mrpPaise: r.mrp_paise === null ? null : Number(r.mrp_paise),
         totalStock: Number(r.total_stock),
         thumbnailUrl: r.thumb_key ? this.storage.publicUrl(r.thumb_key) : null,
@@ -531,11 +532,14 @@ export class ProductsService {
           name: v.name,
           sku: v.sku,
           mrpPaise: v.mrpPaise,
-          pricePaise: v.pricePaise,
+          ...(viewer.kind === 'supplier' ? {} : { pricePaise: v.pricePaise }),
           stockQty: Number(stock),
           minOrderQty: v.minOrderQty,
           isActive: v.isActive,
-          slabs: slabs.filter((s) => s.variantId === v.id).map((s) => ({ minQty: s.minQty, pricePaise: s.pricePaise })),
+          slabs:
+            viewer.kind === 'supplier'
+              ? []
+              : slabs.filter((s) => s.variantId === v.id).map((s) => ({ minQty: s.minQty, pricePaise: s.pricePaise })),
           offers:
             viewer.kind === 'admin'
               ? mine.map((o) => ({

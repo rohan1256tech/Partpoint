@@ -52,7 +52,8 @@ data class Variant(
     val name: String,
     val sku: String? = null,
     val mrpPaise: Long,
-    val pricePaise: Long,
+    /** Left out for wholesalers, who only see their own supply price. */
+    val pricePaise: Long = 0,
     val stockQty: Int,
     val minOrderQty: Int = 1,
     val isActive: Boolean = true,

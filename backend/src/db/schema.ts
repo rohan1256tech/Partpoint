@@ -87,6 +87,9 @@ export const users = pgTable(
     email: text(), // stored lower-cased
     username: text(), // the "user ID" people sign in with; stored lower-cased
     passwordHash: text(),
+    /** Wrong passwords in the current 15-minute window. Kept in the database so restarts and extra API containers cannot reset it. */
+    failedLogins: smallint().notNull().default(0),
+    failedLoginsResetAt: timestamp({ withTimezone: true }),
     phoneVerifiedAt: timestamp({ withTimezone: true }),
     emailVerifiedAt: timestamp({ withTimezone: true }),
     statusReason: text(),
@@ -597,6 +600,8 @@ export const orders = pgTable(
     /** Pay Later only: the account whose credit this order uses, and the days to pay agreed at checkout. */
     creditAccountId: uuid().references(() => creditAccounts.id),
     payLaterDays: integer(),
+    /** What the rider earns for this delivery, set by the admin when forwarding. Null on older orders: the setting at delivery time applies. */
+    deliveryEarningPaise: paise(),
     /** When the rider said they are almost there. The retailer is told once. */
     arrivingNotifiedAt: timestamp({ withTimezone: true }),
     cancelReason: text(),

@@ -1,6 +1,16 @@
 package `in`.partpoint.app.sell
 
 import androidx.compose.material.icons.outlined.Schedule
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.ProfileHeader
 import `in`.partpoint.core.auth.push.OpenOrderFromNotification
 import `in`.partpoint.core.ui.Load
@@ -150,6 +160,7 @@ class EarningsViewModel @Inject constructor(private val api: SellerApi) : Loadin
 @Composable
 fun EarningsScreen(onPayLater: () -> Unit, vm: EarningsViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush { vm.reload() }
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     Scaffold(topBar = { TopAppBar(title = { Text("Earnings") }) }) { padding ->
         when (val s = state) {
@@ -159,22 +170,18 @@ fun EarningsScreen(onPayLater: () -> Unit, vm: EarningsViewModel = hiltViewModel
                 val (finance, month, label) = s.data
                 val b = finance.balance
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp)) {
-                            Text("Sakshay Connect owes you", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(rupees(b?.balancePaise ?: 0), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(
-                                "At your supply prices, for delivered orders. Paid to your bank by transfer.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
+                    `in`.partpoint.core.ui.StatusHero(
+                        eyebrow = "Sakshay Connect owes you",
+                        title = rupees(b?.balancePaise ?: 0),
+                        subtitle = "At your supply prices, for delivered orders. Paid to your bank by transfer.",
+                    )
                     if (b != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Line("Delivered orders", b.deliveredOrders.toString())
-                            Line("Value of goods you supplied", rupees(b.owedPaise))
-                            Line("Paid to you so far", rupees(b.paidPaise))
+                        `in`.partpoint.core.ui.SectionCard(title = "Balance", icon = Icons.Outlined.Schedule) {
+                            `in`.partpoint.core.ui.BillRow("Delivered orders", b.deliveredOrders.toString())
+                            `in`.partpoint.core.ui.BillRow("Value of goods you supplied", rupees(b.owedPaise))
+                            `in`.partpoint.core.ui.BillRow("Paid to you so far", rupees(b.paidPaise), valueColor = SavingGreen)
+                            `in`.partpoint.core.ui.CardDivider()
+                            `in`.partpoint.core.ui.BillRow("Still to be paid", rupees(b.balancePaise), emphasis = true)
                         }
                     }
 
@@ -182,32 +189,31 @@ fun EarningsScreen(onPayLater: () -> Unit, vm: EarningsViewModel = hiltViewModel
                         `in`.partpoint.core.ui.MenuRow(Icons.Outlined.Schedule, "Pay Later orders", "What is paid, due and overdue", onPayLater)
                     }
 
-                    HorizontalDivider()
-                    Text("$label so far", style = MaterialTheme.typography.titleMedium)
+                    Text("$label so far", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("Delivered orders", month.deliveredOrders.toString(), Modifier.weight(1f))
                         Tile("Your earnings", rupees(month.netPaise), Modifier.weight(1f))
                     }
                     if (month.products.isNotEmpty()) {
-                        Text("Top sellers", style = MaterialTheme.typography.titleSmall)
-                        month.products.take(5).forEach { p ->
-                            Row {
-                                Text("${p.name} · ${p.variant}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("${p.qty} sold", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        `in`.partpoint.core.ui.SectionCard(title = "Top sellers this month") {
+                            month.products.take(5).forEachIndexed { i, p ->
+                                if (i > 0) `in`.partpoint.core.ui.CardDivider()
+                                `in`.partpoint.core.ui.ItemLine(name = p.name, detail = p.variant, amount = "${p.qty} sold")
                             }
                         }
                     }
 
                     if (finance.payouts.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Payouts received", style = MaterialTheme.typography.titleMedium)
-                        finance.payouts.forEach { p ->
-                            Row {
-                                Column(Modifier.weight(1f)) {
-                                    Text(dateTime(p.paidAt), style = MaterialTheme.typography.bodyMedium)
-                                    p.reference?.let { Text("Ref $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        `in`.partpoint.core.ui.SectionCard(title = "Payouts received") {
+                            finance.payouts.forEachIndexed { i, p ->
+                                if (i > 0) `in`.partpoint.core.ui.CardDivider()
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(dateTime(p.paidAt), style = MaterialTheme.typography.bodyLarge)
+                                        p.reference?.let { Text("Ref $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    }
+                                    Text("+" + rupees(p.amountPaise), style = MaterialTheme.typography.titleMedium, color = SavingGreen, fontWeight = FontWeight.SemiBold)
                                 }
-                                Text(rupees(p.amountPaise), style = MaterialTheme.typography.bodyMedium, color = SavingGreen, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -218,15 +224,9 @@ fun EarningsScreen(onPayLater: () -> Unit, vm: EarningsViewModel = hiltViewModel
 }
 
 @Composable
-private fun Line(label: String, value: String) = Row {
-    Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-    Text(value, style = MaterialTheme.typography.bodyMedium)
-}
-
-@Composable
 private fun Tile(label: String, value: String, modifier: Modifier) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
-        Column(Modifier.padding(14.dp)) {
+    `in`.partpoint.core.ui.SectionCard(modifier) {
+        Column {
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         }
@@ -241,11 +241,7 @@ fun SellerAccountScreen(me: Me) {
     Scaffold(topBar = { TopAppBar(title = { Text("Account") }) }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ProfileHeader(me.name, "Wholesaler", listOfNotNull(me.phone?.let { "+91 ${PhoneNumber.display(it)}" }, me.email), badge = "Verified supplier")
-            Text(
-                "To change your business details, GSTIN or bank account, contact Sakshay Connect support.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            NoticeBanner("To change your business details, GSTIN or bank account, contact Sakshay Connect support.", title = "Business details")
             AccountActions()
         }
     }

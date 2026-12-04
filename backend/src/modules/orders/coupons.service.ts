@@ -1,4 +1,4 @@
-import { and, count, eq } from 'drizzle-orm';
+import { and, count, eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { couponRedemptions, coupons } from '../../db/schema.js';
 import { couponDiscount } from './pricing.js';
@@ -27,14 +27,20 @@ export class CouponsService {
       return { ok: false, error: `Add items worth ${rupees(c.minOrderPaise - subtotalPaise)} more to use this coupon` };
     }
 
-    const [total] = await db.select({ n: count() }).from(couponRedemptions).where(eq(couponRedemptions.couponId, c.id));
+    // A use counts while any part of its checkout is still live: cancelling the whole order gives
+    // the coupon back. The redemption row stays, as a record that it was once used.
+    const live = sql`EXISTS (SELECT 1 FROM orders o WHERE o.checkout_id = ${couponRedemptions.checkoutId} AND o.status <> 'cancelled')`;
+    const [total] = await db
+      .select({ n: count() })
+      .from(couponRedemptions)
+      .where(and(eq(couponRedemptions.couponId, c.id), live));
     if (c.usageLimit !== null && (total?.n ?? 0) >= c.usageLimit) {
       return { ok: false, error: 'This coupon has been fully used' };
     }
     const [mine] = await db
       .select({ n: count() })
       .from(couponRedemptions)
-      .where(and(eq(couponRedemptions.couponId, c.id), eq(couponRedemptions.userId, userId)));
+      .where(and(eq(couponRedemptions.couponId, c.id), eq(couponRedemptions.userId, userId), live));
     if ((mine?.n ?? 0) >= c.perUserLimit) return { ok: false, error: 'You have already used this coupon' };
 
     const discountPaise = couponDiscount(c, subtotalPaise);

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.DeliveryDining
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +52,16 @@ import `in`.partpoint.core.auth.PhoneNumber
 import `in`.partpoint.core.auth.ui.AccountActions
 import `in`.partpoint.core.ui.ErrorState
 import `in`.partpoint.core.ui.Load
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.LoadingScreen
 import `in`.partpoint.core.ui.LoadingViewModel
 import `in`.partpoint.core.ui.SavingGreen
@@ -79,6 +90,8 @@ fun RiderApp(me: Me) {
     val entry by nav.currentBackStackEntryAsState()
     val onTab = TABS.any { entry?.destination?.hasRoute(it.type) == true }
     OpenOrderFromNotification { nav.navigate(JobRoute(it)) }
+    // Rings over every screen when a packed order is offered; accepting opens the job.
+    JobOfferPopup(onTaken = { nav.navigate(JobRoute(it)) { launchSingleTop = true } })
     Scaffold(
         bottomBar = {
             if (onTab) {
@@ -121,6 +134,7 @@ fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.reload() }
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush { vm.reload() }
     Scaffold(topBar = { TopAppBar(title = { Text("Earnings") }) }) { padding ->
         when (val s = state) {
             Load.Loading -> LoadingScreen()
@@ -128,13 +142,11 @@ fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
             is Load.Ready -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { vm.reload(pullToRefresh = true) }, modifier = Modifier.padding(padding)) {
                 val e = s.data
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp)) {
-                            Text("Today", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(rupees(e.todayPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text("Waiting to be paid: ${rupees(e.unpaidPaise)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                    }
+                    StatusHero(
+                        eyebrow = "Today's earnings",
+                        title = rupees(e.todayPaise),
+                        subtitle = if (e.unpaidPaise > 0) "${rupees(e.unpaidPaise)} waiting to be paid out" else "All your earnings are paid out",
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Stat("Last 7 days", rupees(e.last7DaysPaise), Modifier.weight(1f))
                         Stat("This month", rupees(e.thisMonthPaise), Modifier.weight(1f))
@@ -144,17 +156,22 @@ fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
                         Stat("All time", rupees(e.allTimePaise), Modifier.weight(1f))
                     }
                     if (e.recent.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Recent deliveries", style = MaterialTheme.typography.titleMedium)
-                        e.recent.forEach { r ->
-                            Row {
-                                Column(Modifier.weight(1f)) {
-                                    Text(r.orderNumber, style = MaterialTheme.typography.bodyMedium)
-                                    Text(dateTime(r.deliveredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                                    Text(rupees(r.amountPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(if (r.paidOut) "Paid" else "Unpaid", style = MaterialTheme.typography.labelSmall, color = if (r.paidOut) SavingGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                        SectionCard(title = "Recent deliveries", icon = Icons.Outlined.DeliveryDining) {
+                            e.recent.forEachIndexed { i, r ->
+                                if (i > 0) CardDivider()
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    IconTile(Icons.Outlined.DeliveryDining)
+                                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                                        Text("Order ${r.orderNumber}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                        Text(dateTime(r.deliveredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                                        Text(rupees(r.amountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        `in`.partpoint.core.ui.StatusPill(
+                                            if (r.paidOut) "Paid" else "Unpaid",
+                                            if (r.paidOut) androidx.compose.ui.graphics.Color(0xFF15803D) else androidx.compose.ui.graphics.Color(0xFFB7791F),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -167,12 +184,7 @@ fun EarningsScreen(vm: EarningsViewModel = hiltViewModel()) {
 
 @Composable
 private fun Stat(label: String, value: String, modifier: Modifier) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
-        Column(Modifier.padding(14.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        }
-    }
+    SectionCard(modifier) { Column { Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,11 +193,7 @@ fun ProfileScreen(me: Me) {
     Scaffold(topBar = { TopAppBar(title = { Text("Account") }) }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ProfileHeader(me.name, "Delivery partner", listOfNotNull(me.phone?.let { "+91 ${PhoneNumber.display(it)}" }, me.email), badge = "Verified partner")
-            Text(
-                "Your phone number is shared with the wholesaler and the retailer of each order you deliver, so they can reach you. Sakshay Connect does not track your location.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            NoticeBanner("Your phone number is shared with the wholesaler and the retailer of each order you deliver, so they can reach you. Sakshay Connect does not track your location.", title = "Your privacy", icon = androidx.compose.material.icons.Icons.Outlined.Lock)
             AccountActions()
         }
     }
