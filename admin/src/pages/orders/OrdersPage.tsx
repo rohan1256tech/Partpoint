@@ -123,6 +123,11 @@ export function OrdersPage() {
               <Table.Tr key={o.id} {...rowLink(() => setOpenId(o.id))}>
                 <Table.Td ff="monospace" fz="sm">
                   {o.orderNumber}
+                  {o.handedBack && (
+                    <Text size="xs" c="orange" fw={600} ff="text">
+                      Handed back by wholesaler
+                    </Text>
+                  )}
                   {o.paymentMethod === 'pay_later' && (
                     <Text size="xs" c="violet" fw={600} ff="text">
                       Pay later

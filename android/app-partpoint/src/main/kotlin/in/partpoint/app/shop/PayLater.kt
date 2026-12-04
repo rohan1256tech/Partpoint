@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +40,16 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import `in`.partpoint.app.sell.SellerApi
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.BrandHero
 import `in`.partpoint.core.ui.ErrorState
 import `in`.partpoint.core.ui.Load
@@ -111,8 +122,8 @@ private fun dueText(dueAt: String?, dueDays: Int) =
 /** Pay Later details on an order screen. */
 @Composable
 fun PayLaterCard(p: PayLaterStatus, note: String) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    SectionCard(highlight = p.state == "overdue") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Pay Later", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 StatusPill(stateLabel(p.state), stateColor(p.state))
@@ -130,11 +141,12 @@ fun PayLaterCard(p: PayLaterStatus, note: String) {
 fun PaymentChoice(title: String, hint: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) scheme.primaryContainer.copy(alpha = 0.5f) else scheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) `in`.partpoint.core.ui.BrandColors.YellowSoft.copy(alpha = 0.45f) else scheme.surface,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) `in`.partpoint.core.ui.BrandColors.Yellow else scheme.outlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier.fillMaxWidth().selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = selected, enabled = enabled, onClick = null)
             Column(Modifier.padding(start = 8.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant)
@@ -176,6 +188,7 @@ fun SellerPayLaterScreen(onBack: () -> Unit, onOrder: (String) -> Unit, vm: Sell
 @Composable
 private fun PayLaterList(vm: LoadingViewModel<PayLaterOverview>, onBack: () -> Unit, onOrder: (String) -> Unit, forSeller: Boolean) {
     val state by vm.state.collectAsStateWithLifecycle()
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush { vm.reload() }
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     Scaffold(
         topBar = {
@@ -211,7 +224,7 @@ private fun PayLaterList(vm: LoadingViewModel<PayLaterOverview>, onBack: () -> U
                             )
                         }
                     }
-                    if (d.items.isEmpty()) item { Text("No Pay Later orders yet.", style = MaterialTheme.typography.bodyMedium) }
+                    if (d.items.isEmpty()) item { `in`.partpoint.core.ui.MessageState(Icons.Outlined.Schedule, "No Pay Later orders yet", if (forSeller) "Orders that retailers pay for later will show here." else "Choose Pay later at checkout to buy now and pay within the agreed days.") }
                     items(d.items, key = { it.orderId }) { b -> BillRow(b, forSeller) { onOrder(b.orderId) } }
                     if (d.hasMore) {
                         item { Text("Only the first 500 orders are shown. The total above includes all of them.", style = MaterialTheme.typography.bodySmall) }
@@ -224,7 +237,12 @@ private fun PayLaterList(vm: LoadingViewModel<PayLaterOverview>, onBack: () -> U
 
 @Composable
 private fun BillRow(b: PayLaterBill, forSeller: Boolean, onClick: () -> Unit) {
-    Card(onClick = onClick, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (b.state == "overdue") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (forSeller) b.retailer.shopName else b.orderNumber, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))

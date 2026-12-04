@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
@@ -100,7 +100,14 @@ export class MarketingService {
     const rows = await this.db
       .select({ coupon: coupons, used: count(couponRedemptions.id) })
       .from(coupons)
-      .leftJoin(couponRedemptions, eq(couponRedemptions.couponId, coupons.id))
+      // Uses from fully cancelled orders do not count, the same as when checking the limits.
+      .leftJoin(
+        couponRedemptions,
+        and(
+          eq(couponRedemptions.couponId, coupons.id),
+          sql`EXISTS (SELECT 1 FROM orders o WHERE o.checkout_id = ${couponRedemptions.checkoutId} AND o.status <> 'cancelled')`,
+        ),
+      )
       .groupBy(coupons.id)
       .orderBy(desc(coupons.createdAt));
     return rows.map((r) => ({ ...r.coupon, timesUsed: r.used }));

@@ -81,6 +81,16 @@ import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
 import `in`.partpoint.core.ui.ErrorState
 import `in`.partpoint.core.ui.Load
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.LoadingScreen
 import `in`.partpoint.core.ui.LoadingViewModel
 import `in`.partpoint.core.ui.MessageState
@@ -172,7 +182,7 @@ fun JobsScreen(onJob: (String) -> Unit, vm: JobsViewModel = hiltViewModel()) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { vm.reload() }
-    RefreshOnOrderPush { vm.reload(pullToRefresh = true) }
+    RefreshOnOrderPush { vm.reload() }
 
     Scaffold(topBar = { TopAppBar(title = { `in`.partpoint.core.ui.Wordmark(markSize = 28.dp, textSize = 19.sp, suffix = "Delivery") }) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         when (val s = state) {
@@ -235,7 +245,7 @@ fun JobsScreen(onJob: (String) -> Unit, vm: JobsViewModel = hiltViewModel()) {
 /** An order waiting for any rider: where to collect, where it goes, what you earn. */
 @Composable
 private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () -> Unit) {
-    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), border = androidx.compose.foundation.BorderStroke(1.5.dp, `in`.partpoint.core.ui.BrandColors.Yellow)) {
+    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.5.dp, `in`.partpoint.core.ui.BrandColors.Yellow)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -257,8 +267,9 @@ private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () 
 private fun JobCard(j: Job, onClick: () -> Unit) {
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = if (j.isOffer) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(if (j.isOffer) 2.dp else 1.dp, if (j.isOffer) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -339,7 +350,7 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val showError: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
     var declining by remember { mutableStateOf(false) }
-    RefreshOnOrderPush { vm.reload(pullToRefresh = true) }
+    RefreshOnOrderPush { vm.reload() }
     val checked = remember { mutableStateListOf<Int>() }
 
     Scaffold(
@@ -361,11 +372,11 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         StepBanner(j)
                         if (j.paymentMethod == "pay_later" && j.status != "delivered") {
-                            Text("Pay Later order: don't collect any payment.", style = MaterialTheme.typography.titleSmall)
+                            NoticeBanner("The shop pays Sakshay Connect later. Don't collect any money for this order.", title = "Pay Later order", tone = Tone.Warning)
                         }
                         if (j.status == "out_for_delivery") {
                             SecondaryButton(onClick = { vm.arriving(showError) }, enabled = !busy && !j.arriving, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (j.arriving) "Marked as almost there" else "I'm almost there")
+                                Text(if (j.arriving) "Shop told you're almost there" else "Tell the shop I'm almost there")
                             }
                         }
                         val pickup = j.pickup
@@ -377,18 +388,26 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                         }
 
                         if (j.status != "delivered") {
-                            Text("Items (${j.itemCount})", style = MaterialTheme.typography.titleSmall)
-                            j.items.forEachIndexed { i, item ->
-                                val pickingUp = j.status == "assigned" && j.deliveryAccepted
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (pickingUp) {
-                                        Checkbox(checked = i in checked, onCheckedChange = { if (it) checked.add(i) else checked.remove(i) })
-                                    }
-                                    Text("${item.qty} × ${item.productName} (${item.variantName})", style = MaterialTheme.typography.bodyMedium)
+                            val pickingUp = j.status == "assigned" && j.deliveryAccepted
+                            SectionCard(
+                                title = if (pickingUp) "Check items (${checked.size}/${j.items.size})" else "Items (${j.itemCount})",
+                                icon = Icons.Outlined.CheckCircle,
+                            ) {
+                                if (pickingUp) StepProgress(checked.size, j.items.size.coerceAtLeast(1), fill = SavingGreen)
+                                j.items.forEachIndexed { i, item ->
+                                    if (i > 0) CardDivider()
+                                    ItemLine(
+                                        name = item.productName,
+                                        detail = "${item.variantName} · Qty ${item.qty}",
+                                        amount = null,
+                                        leading = if (pickingUp) {
+                                            { Checkbox(checked = i in checked, onCheckedChange = { if (it) checked.add(i) else checked.remove(i) }) }
+                                        } else null,
+                                    )
                                 }
-                            }
-                            if (j.status == "assigned" && j.deliveryAccepted) {
-                                Text("Tick each item as you check it, and collect the GST invoice with the parcel.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (pickingUp) {
+                                    Text("Tick each item as you check it, and collect the GST invoice with the parcel.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
@@ -424,46 +443,59 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
 private fun StepBanner(j: Job) {
     val (title, body) = when {
         j.isOffer -> "New delivery job" to "Accept to confirm you'll pick this up, or decline so another rider gets it."
-        j.status == "assigned" -> "Go to the pickup" to "Collect the parcel and the GST invoice from the wholesaler, tick each item, then tap Picked up."
-        j.status == "picked_up" -> "Parcel collected" to "Start the delivery when you leave for the retailer."
-        j.status == "out_for_delivery" -> "Deliver the parcel" to "Hand it over, then ask the retailer for their 4-digit delivery code."
+        j.status == "assigned" -> "Go to the pickup" to "Collect the parcel and the GST invoice, tick each item, then tap Picked up."
+        j.status == "picked_up" -> "Parcel collected" to "Start the delivery when you leave for the shop."
+        j.status == "out_for_delivery" -> "Deliver the parcel" to "Hand it over, then ask the shop for their 4-digit delivery code."
         j.status == "delivered" -> "Delivered" to "Well done. Your earning for this job has been added."
+        j.status == "cancelled" -> "Cancelled" to "This order was cancelled. Nothing more to do."
         else -> riderStatus(j.status) to ""
     }
-    Surface(shape = RoundedCornerShape(16.dp), color = if (j.status == "delivered") SavingGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.secondaryContainer) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (j.status == "delivered") Icon(Icons.Outlined.CheckCircle, null, tint = SavingGreen, modifier = Modifier.size(32.dp).padding(end = 8.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (body.isNotEmpty()) Text(body, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
+    // Accept → pick up → start → deliver.
+    val step = when {
+        j.isOffer -> 0
+        j.status == "assigned" -> 1
+        j.status == "picked_up" -> 2
+        j.status == "out_for_delivery" -> 3
+        j.status == "delivered" -> 4
+        else -> 0
     }
+    StatusHero(
+        eyebrow = "Order ${j.orderNumber} · ${itemsLabel(j.itemCount)}",
+        title = title,
+        subtitle = body.ifEmpty { null },
+        statusLabel = riderStatus(j.status, j.deliveryAccepted),
+        progress = if (j.status == "cancelled") null else step to 4,
+        trailing = j.riderPayPaise?.takeIf { it > 0 }?.let { pay ->
+            {
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
+                    Text(if (j.status == "delivered") "Earned" else "You earn", style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f))
+                    Text(rupees(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+                }
+            }
+        },
+    )
 }
 
 @Composable
 private fun PlaceCard(label: String, name: String, place: Place, context: Context, highlight: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = if (highlight) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            Text(place.full(), style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                FilledTonalButton(onClick = { context.navigateTo(place) }) {
-                    Icon(Icons.Outlined.Directions, null, modifier = Modifier.size(18.dp))
+    SectionCard(highlight = highlight) {
+        InfoRow(
+            if (label.startsWith("Pick")) Icons.Outlined.Storefront else Icons.Outlined.Store,
+            label,
+            name.ifBlank { "—" },
+            detail = place.full(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { context.navigateTo(place) }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Outlined.Directions, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Navigate")
+            }
+            place.phoneNumber()?.let { phone ->
+                SecondaryButton(onClick = { context.call(phone) }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Outlined.Call, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Navigate")
-                }
-                place.phoneNumber()?.let { phone ->
-                    SecondaryButton(onClick = { context.call(phone) }) {
-                        Icon(Icons.Outlined.Call, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Call")
-                    }
+                    Text("Call")
                 }
             }
         }

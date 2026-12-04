@@ -1,5 +1,15 @@
 package `in`.partpoint.app.shop
 
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.SecondaryButton
 import `in`.partpoint.core.ui.ProfileHeader
 import `in`.partpoint.core.ui.MenuRow
@@ -13,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -146,16 +158,18 @@ fun AddressesScreen(onBack: () -> Unit, vm: AddressesViewModel = hiltViewModel()
                     if (editing == a.id) {
                         AddressForm(a, onSave = { vm.save(a.id, it); editing = null }, onCancel = { editing = null })
                     } else {
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Text(a.label + if (a.isDefault) " · Default" else "", style = MaterialTheme.typography.titleSmall)
-                                Text("${a.contactName} · ${a.contactPhone}", style = MaterialTheme.typography.bodyMedium)
-                                Text(a.oneLine(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row {
-                                    TextButton(onClick = { editing = a.id }) { Text("Edit") }
-                                    if (!a.isDefault) TextButton(onClick = { act { vm.makeDefault(a) } }) { Text("Make default") }
-                                    TextButton(onClick = { confirmDelete = a }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                                }
+                        SectionCard(highlight = a.isDefault) {
+                            InfoRow(
+                                androidx.compose.material.icons.Icons.Outlined.Storefront,
+                                if (a.isDefault) "${a.label} · Default" else a.label,
+                                "${a.contactName} · ${a.contactPhone}",
+                                detail = a.oneLine(),
+                            )
+                            Row {
+                                TextButton(onClick = { editing = a.id }) { Text("Edit") }
+                                if (!a.isDefault) TextButton(onClick = { act { vm.makeDefault(a) } }) { Text("Make default") }
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { confirmDelete = a }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }

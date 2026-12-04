@@ -79,6 +79,11 @@ export const adminDeliveryRoutes: FastifyPluginAsync<Deps> = async (app, { deliv
     await delivery.assign(me(req), id(req), deliveryPartnerId, req.ip);
     return orders.get('admin', me(req), id(req));
   });
+  app.put('/orders/:id/rider-pay', async (req) => {
+    const { riderPayPaise } = parse(z.object({ riderPayPaise: z.number().int().min(0).max(100_000) }), req.body);
+    await delivery.setRiderPay(me(req), id(req), riderPayPaise, req.ip);
+    return orders.get('admin', me(req), id(req));
+  });
   app.post('/orders/:id/reset-delivery-otp', async (req) => {
     await delivery.resetOtpAttempts(me(req), id(req), req.ip);
     return orders.get('admin', me(req), id(req));

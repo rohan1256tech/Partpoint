@@ -98,6 +98,7 @@ export class DeliveryService {
         orderNumber: orders.orderNumber,
         address: orders.addressSnapshot,
         updatedAt: orders.updatedAt,
+        riderPay: orders.deliveryEarningPaise,
         businessName: wholesalerProfiles.businessName,
         city: wholesalerProfiles.city,
         pincode: wholesalerProfiles.pincode,
@@ -116,7 +117,7 @@ export class DeliveryService {
         itemCount: r.itemCount,
         pickup: { businessName: r.businessName, city: r.city, pincode: r.pincode },
         drop: { city: a.city, pincode: a.pincode },
-        earningPaise: deliveryEarningPaise,
+        earningPaise: r.riderPay ?? deliveryEarningPaise,
         readySince: r.updatedAt.toISOString(),
       };
     });
@@ -142,6 +143,38 @@ export class DeliveryService {
       if (taken.length === 0) throw conflict('JOB_TAKEN', 'Another delivery partner has already taken this order');
       await tx.insert(orderEvents).values({ orderId, status: 'assigned', actorId: partnerId, note: `Taken by ${rider.name}` });
     });
+    // The other riders' offers for this job disappear from their phones.
+    this.notifications.jobGone(orderId, partnerId);
+  }
+
+  /**
+   * The admin changes what a rider earns for an order nobody is delivering yet. Raising it on a
+   * packed order offers the job to every available rider again, like a surge.
+   */
+  async setRiderPay(adminId: string, orderId: string, riderPayPaise: number, ip: string): Promise<void> {
+    const raised = await this.db.transaction(async (tx) => {
+      const [o] = await tx
+        .select({ status: orders.status, partner: orders.deliveryPartnerId, pay: orders.deliveryEarningPaise })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .for('update');
+      if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
+      if (!['placed', 'forwarded', 'accepted', 'packed'].includes(o.status) || o.partner) {
+        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider pay can only change before a rider takes the order');
+      }
+      const before = o.pay ?? (await this.settings.get()).deliveryEarningPaise;
+      await tx.update(orders).set({ deliveryEarningPaise: riderPayPaise }).where(eq(orders.id, orderId));
+      await audit(tx, {
+        actorId: adminId,
+        action: 'order.rider_pay',
+        entity: 'order',
+        entityId: orderId,
+        data: { from: before, to: riderPayPaise },
+        ip,
+      });
+      return o.status === 'packed' && riderPayPaise > before;
+    });
+    if (raised) this.notifications.offerJob(orderId);
   }
 
   // ================================================================ assignment (admin)
@@ -185,6 +218,7 @@ export class DeliveryService {
       this.notifications.orderChanged(orderId, 'assigned', {
         ...(result.previousPartnerId ? { alsoNotify: [result.previousPartnerId] } : {}),
       });
+      this.notifications.jobGone(orderId, partnerId);
     }
   }
 
@@ -297,12 +331,12 @@ export class DeliveryService {
       }
 
       const now = new Date();
-      const { deliveryEarningPaise } = await this.settings.get();
+      const amountPaise = o.deliveryEarningPaise ?? (await this.settings.get()).deliveryEarningPaise;
       await tx.update(orders).set({ status: 'delivered', deliveredAt: now }).where(eq(orders.id, orderId));
       await tx.insert(orderEvents).values({ orderId, status: 'delivered', actorId: partnerId });
       await tx
         .insert(deliveryEarnings)
-        .values({ deliveryPartnerId: partnerId, orderId, amountPaise: deliveryEarningPaise })
+        .values({ deliveryPartnerId: partnerId, orderId, amountPaise })
         .onConflictDoNothing();
       return { ok: true as const };
     });
@@ -372,6 +406,7 @@ export class DeliveryService {
         deliveryPartnerId: orders.deliveryPartnerId,
         deliveryAcceptedAt: orders.deliveryAcceptedAt,
         deliveryOtpAttempts: orders.deliveryOtpAttempts,
+        deliveryEarningPaise: orders.deliveryEarningPaise,
       })
       .from(orders)
       .where(and(eq(orders.id, orderId), partnerId ? eq(orders.deliveryPartnerId, partnerId) : undefined))

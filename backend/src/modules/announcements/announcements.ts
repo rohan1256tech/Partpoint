@@ -1,8 +1,9 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { auditLogs, pushTokens, users } from '../../db/schema.js';
+import { notFound } from '../../lib/errors.js';
 import { parse } from '../../lib/validate.js';
 import { currentUser, type Authenticate } from '../../plugins/auth.js';
 import type { NotificationService } from '../notifications/notifications.service.js';
@@ -37,13 +38,17 @@ export class AnnouncementService {
     private readonly notifications: NotificationService,
   ) {}
 
-  async send(adminId: string, input: z.infer<typeof announcementBody>, ip: string): Promise<Announcement> {
-    const roles = input.audience === 'all' ? (['retailer', 'wholesaler', 'delivery'] as const) : ([input.audience] as const);
-    const recipients = await this.db
+  private async audienceIds(audience: Audience): Promise<string[]> {
+    const roles = audience === 'all' ? (['retailer', 'wholesaler', 'delivery'] as const) : ([audience] as const);
+    const rows = await this.db
       .select({ id: users.id })
       .from(users)
       .where(and(eq(users.status, 'approved'), isNull(users.deletedAt), inArray(users.role, [...roles])));
-    const ids = recipients.map((r) => r.id);
+    return rows.map((r) => r.id);
+  }
+
+  async send(adminId: string, input: z.infer<typeof announcementBody>, ip: string): Promise<Announcement> {
+    const ids = await this.audienceIds(input.audience);
     const devices = ids.length
       ? (await this.db.select({ token: pushTokens.token }).from(pushTokens).where(inArray(pushTokens.userId, ids))).length
       : 0;
@@ -55,16 +60,40 @@ export class AnnouncementService {
       .values({ actorId: adminId, action: 'announcement.send', entity: 'announcement', data, ip })
       .returning({ id: auditLogs.id, at: auditLogs.createdAt });
     if (ids.length) {
-      this.notifications.notifyUsers(ids, { title: input.title, body: input.body, data: { type: 'announcement' } });
+      this.notifications.notifyUsers(ids, {
+        title: input.title,
+        body: input.body,
+        data: { type: 'announcement', announcementId: String(row?.id) },
+      });
     }
     return { id: String(row?.id), ...input, recipients: ids.length, devices, sentAt: (row?.at ?? new Date()).toISOString() };
   }
 
+  /**
+   * Removes an announcement from the history and from the notification tray of phones that still
+   * show it. A push already read cannot be unread. The record stays in the audit log.
+   */
+  async remove(adminId: string, id: string, ip: string): Promise<void> {
+    const [a] = (await this.history(500)).filter((h) => h.id === id);
+    if (!a) throw notFound('ANNOUNCEMENT_NOT_FOUND', 'Announcement not found');
+    await this.db
+      .insert(auditLogs)
+      .values({ actorId: adminId, action: 'announcement.delete', entity: 'announcement', entityId: id, data: { title: a.title }, ip });
+    const ids = await this.audienceIds(a.audience);
+    if (ids.length) {
+      this.notifications.notifyUsers(ids, { title: '', body: '', data: { type: 'announcement_gone', announcementId: id }, silent: true });
+    }
+  }
+
   async history(limit = 50): Promise<Announcement[]> {
+    const deleted = this.db
+      .select({ id: auditLogs.entityId })
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'announcement.delete'));
     const rows = await this.db
       .select({ id: auditLogs.id, data: auditLogs.data, at: auditLogs.createdAt })
       .from(auditLogs)
-      .where(eq(auditLogs.action, 'announcement.send'))
+      .where(and(eq(auditLogs.action, 'announcement.send'), notInArray(sql`${auditLogs.id}::text`, deleted)))
       .orderBy(desc(auditLogs.createdAt))
       .limit(limit);
     return rows.map((r) => {
@@ -93,4 +122,9 @@ export const adminAnnouncementRoutes: FastifyPluginAsync<{ announcements: Announ
   app.post('/', { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (req: FastifyRequest, reply) =>
     reply.status(201).send(await announcements.send(currentUser(req).id, parse(announcementBody, req.body), req.ip)),
   );
+  app.delete('/:id', async (req: FastifyRequest, reply) => {
+    const { id } = parse(z.object({ id: z.uuid() }), req.params);
+    await announcements.remove(currentUser(req).id, id, req.ip);
+    return reply.status(204).send();
+  });
 };

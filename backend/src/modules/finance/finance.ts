@@ -203,7 +203,9 @@ export const adminFinanceRoutes: FastifyPluginAsync<Deps> = async (app, { financ
 export const wholesalerFinanceRoutes: FastifyPluginAsync<Deps> = async (app, { finance, authenticate }) => {
   app.addHook('preHandler', authenticate({ roles: ['wholesaler'] }));
   app.get('/', async (req) => {
-    const [balance] = await finance.wholesalerBalances(me(req));
-    return { balance: balance ?? null, payouts: await finance.payouts(me(req)) };
+    const [b] = await finance.wholesalerBalances(me(req));
+    // A wholesaler sees what they are owed for their goods, not Partpoint's selling value or margin.
+    const balance = b ? { ...b, goodsPaise: b.owedPaise, commissionPaise: 0 } : null;
+    return { balance, payouts: await finance.payouts(me(req)) };
   });
 };

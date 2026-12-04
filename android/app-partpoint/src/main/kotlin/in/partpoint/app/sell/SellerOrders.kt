@@ -1,10 +1,21 @@
 package `in`.partpoint.app.sell
 
 import `in`.partpoint.core.ui.itemsLabel
+import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.SecondaryButton
 import `in`.partpoint.core.auth.push.NotificationPrompt
 import `in`.partpoint.core.auth.push.RefreshOnOrderPush
 import `in`.partpoint.core.ui.Load
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.LoadingViewModel
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -30,6 +41,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Receipt
+import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -139,7 +153,7 @@ fun SellerOrdersScreen(onOrder: (String) -> Unit, vm: SellerOrdersViewModel = hi
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(SellerTab.NEW) }
     LaunchedEffect(Unit) { vm.reload() }
-    RefreshOnOrderPush { vm.reload(pullToRefresh = true) }
+    RefreshOnOrderPush { vm.reload() }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Orders") }) }) { padding ->
         Column(Modifier.padding(padding)) {
@@ -194,14 +208,41 @@ private fun emptyBody(t: SellerTab) = when (t) {
 
 @Composable
 private fun SellerOrderRow(o: OrderSummary, onClick: () -> Unit) {
-    Card(onClick = onClick, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(o.retailer?.shopName ?: o.orderNumber, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                StatusPill(sellerStatus(o.status), orderStatusColor(o.status))
+    // Orders waiting on the wholesaler stand out with a yellow edge.
+    val needsAction = o.status == "forwarded" || o.status == "accepted"
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(
+            if (needsAction) 2.dp else 1.dp,
+            if (needsAction) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(
+                Icons.Outlined.Inventory2,
+                tint = orderStatusColor(o.status),
+                background = orderStatusColor(o.status).copy(alpha = 0.12f),
+            )
+            Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(o.retailer?.shopName ?: o.orderNumber, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    StatusPill(sellerStatus(o.status), orderStatusColor(o.status))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (needsAction) "${itemsLabel(o.itemCount)} to pack" else itemsLabel(o.itemCount),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(rupees(o.totalPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                }
+                Text("${o.orderNumber} · ${dateTime(o.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (o.status != "cancelled" && o.status != "delivered") {
+                    StepProgress(sellerStep(o.status), 5, fill = orderStatusColor(o.status), modifier = Modifier.padding(top = 4.dp))
+                }
             }
-            Text("${itemsLabel(o.itemCount)} to pack", style = MaterialTheme.typography.bodyMedium)
-            Text("${o.orderNumber} · ${dateTime(o.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -270,7 +311,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var rejecting by remember { mutableStateOf(false) }
-    RefreshOnOrderPush { vm.reload(pullToRefresh = true) }
+    RefreshOnOrderPush { vm.reload() }
     val showError: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
 
     Scaffold(
@@ -305,54 +346,79 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
             is Load.Ready -> PullToRefreshBox(isRefreshing = false, onRefresh = { vm.reload(pullToRefresh = true) }, modifier = Modifier.padding(padding)) {
                 val o = s.data
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(o.retailer?.shopName ?: "Retailer", style = MaterialTheme.typography.titleMedium)
-                            Text("Placed ${dateTime(o.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        StatusPill(sellerStatus(o.status), orderStatusColor(o.status))
+                    val cancelled = o.status == "cancelled"
+                    StatusHero(
+                        eyebrow = "Order ${o.orderNumber}",
+                        title = o.retailer?.shopName ?: "Retailer order",
+                        subtitle = "Received ${dateTime(o.createdAt)} · ${itemsLabel(o.items.sumOf { it.qty })}",
+                        statusLabel = sellerStatus(o.status),
+                        progress = if (cancelled) null else sellerStep(o.status) to 5,
+                    )
+                    if (cancelled) {
+                        NoticeBanner(o.cancelReason ?: "This order was cancelled. Your stock has been restored.", title = "Order cancelled", tone = Tone.Error)
+                    } else {
+                        NextStep(o)
                     }
-                    NextStep(o)
-                    if (o.status == "cancelled" && o.cancelReason != null) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                            Text("Cancelled: ${o.cancelReason}", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+
+                    SectionCard(
+                        title = if (o.status in setOf("forwarded", "accepted")) "Items to pack" else "Items",
+                        icon = Icons.Outlined.Inventory2,
+                    ) {
+                        o.items.forEachIndexed { idx, i ->
+                            if (idx > 0) CardDivider()
+                            val unit = i.supplyUnitPricePaise ?: i.unitPricePaise
+                            ItemLine(
+                                name = i.productName,
+                                detail = "${i.variantName} · ${rupees(unit)} each",
+                                amount = rupees(unit * i.qty),
+                                leading = {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        `in`.partpoint.core.ui.PartThumb(i.productName)
+                                        Surface(shape = RoundedCornerShape(8.dp), color = `in`.partpoint.core.ui.BrandColors.Ink) {
+                                            Text(
+                                                "×${i.qty}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = `in`.partpoint.core.ui.BrandColors.Yellow,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
 
-                    Text(if (o.status in setOf("forwarded", "accepted")) "Items to pack" else "Items", style = MaterialTheme.typography.titleSmall)
-                    o.items.forEach { i ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                                Text("${i.qty}×", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                            }
-                            Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                                Text(i.productName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                val unit = i.supplyUnitPricePaise ?: i.unitPricePaise
-                                Text("${i.variantName} · ${rupees(unit)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(rupees((i.supplyUnitPricePaise ?: i.unitPricePaise) * i.qty), style = MaterialTheme.typography.bodyMedium)
-                        }
+                    SectionCard(title = "Your payout", icon = Icons.Outlined.Receipt) {
+                        BillRow("You receive", rupees(o.supplyTotalPaise ?: (o.subtotalPaise - o.discountPaise)), emphasis = true, valueColor = SavingGreen)
+                        Text(
+                            "At your supply prices when Sakshay Connect sent you the order. Sakshay Connect arranges and pays for the delivery.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    HorizontalDivider()
-                    MoneyRow("You receive", o.supplyTotalPaise ?: (o.subtotalPaise - o.discountPaise), bold = true)
-                    Text("At your supply prices when Sakshay Connect sent you the order. Sakshay Connect arranges the delivery.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     o.payLater?.let { `in`.partpoint.app.shop.PayLaterCard(it, "The retailer's bill, including your goods. They pay Sakshay Connect, not you.") }
 
-                    Column {
-                        Text("Deliver to", style = MaterialTheme.typography.titleSmall)
+                    SectionCard(title = "Delivery", icon = Icons.Outlined.LocalShipping) {
                         // Sellers get only the delivery area; Sakshay Connect's rider has the full address.
-                        Text(listOfNotNull(o.retailer?.shopName, "${o.address.city} ${o.address.pincode}").joinToString(", "), style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    o.deliveryPartner?.let { rider ->
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Pickup by", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(rider.name + if (!o.deliveryAccepted) " (not confirmed yet)" else "", style = MaterialTheme.typography.bodyLarge)
+                        InfoRow(Icons.Outlined.Storefront, "Deliver to", o.retailer?.shopName ?: "Retailer", detail = "${o.address.city} ${o.address.pincode}")
+                        val rider = o.deliveryPartner
+                        if (rider != null) {
+                            CardDivider()
+                            InfoRow(
+                                Icons.Outlined.LocalShipping,
+                                "Pickup by",
+                                rider.name,
+                                detail = if (o.deliveryAccepted) "Coming to collect the parcel" else "Not confirmed yet",
+                            ) {
+                                if (rider.phone != null) {
+                                    androidx.compose.material3.FilledTonalIconButton(onClick = { context.dial(rider.phone) }) {
+                                        Icon(Icons.Outlined.Call, contentDescription = "Call ${rider.name}")
+                                    }
                                 }
-                                if (rider.phone != null) TextButton(onClick = { context.dial(rider.phone) }) { Text("Call") }
                             }
+                        } else if (o.status == "packed") {
+                            Text("Waiting for a delivery partner to take the job.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
@@ -367,7 +433,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                                     snackbar.showSnackbar("Install a PDF viewer to open the invoice")
                                 }
                             }
-                        }) {
+                        }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Outlined.Receipt, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("GST invoice (print and pack it with the parts)")
@@ -412,7 +478,15 @@ private fun NextStep(o: OrderDetail) {
         "delivered" -> "Delivered. The amount is added to your earnings."
         else -> return
     }
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth().padding(12.dp), color = MaterialTheme.colorScheme.onSecondaryContainer)
-    }
+    NoticeBanner(text, title = "What to do now", tone = if (o.status == "delivered") Tone.Success else if (o.status in setOf("forwarded", "accepted")) Tone.Warning else Tone.Info)
+}
+
+/** How far the order has come, of 5 steps the wholesaler cares about. */
+private fun sellerStep(status: String) = when (status) {
+    "forwarded" -> 1
+    "accepted" -> 2
+    "packed" -> 3
+    "assigned", "picked_up", "out_for_delivery" -> 4
+    "delivered" -> 5
+    else -> 0
 }

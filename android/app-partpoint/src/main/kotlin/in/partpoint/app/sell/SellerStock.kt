@@ -64,6 +64,16 @@ import `in`.partpoint.app.shop.ProductSummary
 import `in`.partpoint.app.shop.Variant
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.ErrorState
 import `in`.partpoint.core.ui.Load
 import `in`.partpoint.core.ui.LoadingScreen
@@ -183,11 +193,7 @@ fun StockScreen(onProduct: (String) -> Unit, vm: StockViewModel = hiltViewModel(
             PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { vm.restart(pull = true) }, modifier = Modifier.weight(1f)) {
                 LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                     item {
-                        Text(
-                            "Sakshay Connect sells these to retailers. Add your stock and the price you supply at; orders come to you when Sakshay Connect picks your stock.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        NoticeBanner("Add the parts you can supply, with your price and stock. Orders come to you when Sakshay Connect picks your stock.", title = "How you get orders")
                     }
                     items(state.items, key = { it.id }) { p -> StockRow(p) { onProduct(p.id) } }
                     when {
@@ -217,18 +223,22 @@ fun StockScreen(onProduct: (String) -> Unit, vm: StockViewModel = hiltViewModel(
 @Composable
 private fun StockRow(p: ProductSummary, onClick: () -> Unit) {
     val mine = p.myStockQty ?: 0
-    Card(onClick = onClick, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             RemoteImage(p.thumbnailUrl, Modifier.size(60.dp), corner = 14.dp, fallback = partIcon(p.name, p.categoryName))
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(p.brandName, p.partNumber).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                p.minPricePaise?.let { Text("Sakshay Connect sells at ${rupees(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (mine > 0) {
-                StatusPill("$mine in stock", MaterialTheme.colorScheme.secondary)
+                StatusPill("$mine in stock", androidx.compose.ui.graphics.Color(0xFF15803D))
             } else {
-                StatusPill("Add stock", MaterialTheme.colorScheme.primary)
+                StatusPill("+ Add stock", androidx.compose.ui.graphics.Color(0xFFB7791F))
             }
         }
     }
@@ -277,14 +287,14 @@ fun StockProductScreen(onBack: () -> Unit, vm: StockProductViewModel = hiltViewM
                     modifier = Modifier.padding(padding).fillMaxSize().imePadding(),
                 ) {
                     item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        SectionCard { Row(verticalAlignment = Alignment.CenterVertically) {
                             RemoteImage(p.images.firstOrNull()?.url, Modifier.size(72.dp), corner = 16.dp, fallback = partIcon(p.name, p.category.name))
                             Column(Modifier.padding(start = 12.dp)) {
                                 p.brand?.let { Text(it.name.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
                                 Text(p.name, style = MaterialTheme.typography.titleMedium)
                                 Text(listOfNotNull(p.category.name, p.partNumber).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        }
+                        } }
                     }
                     if (!p.description.isNullOrBlank()) {
                         item { Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -309,19 +319,22 @@ private fun OfferCard(v: Variant, vm: StockProductViewModel, snackbar: SnackbarH
     val priceError = when {
         price.isBlank() -> null
         pricePaise == null || pricePaise <= 0 -> "Enter a price, e.g. 1650 or 1650.50"
-        pricePaise > v.pricePaise -> "Above the Sakshay Connect price (${rupees(v.pricePaise)}): orders are unlikely to come to you"
         else -> null
     }
     val valid = pricePaise != null && pricePaise > 0 && stockQty != null
     val changed = offer == null || pricePaise != offer.supplyPricePaise || stockQty != offer.stockQty || active != offer.isActive
 
-    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(if (changed) 2.dp else 1.dp, if (changed) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(v.name, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Sakshay Connect sells at ${rupees(v.pricePaise)} · MRP ${rupees(v.mrpPaise)}" + if (v.minOrderQty > 1) " · min ${v.minOrderQty}" else "",
+                        "MRP ${rupees(v.mrpPaise)}" + if (v.minOrderQty > 1) " · min ${v.minOrderQty}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -352,9 +365,7 @@ private fun OfferCard(v: Variant, vm: StockProductViewModel, snackbar: SnackbarH
             }
             priceError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             if (offer != null && !active) {
-                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Text("Paused: Sakshay Connect will not send you orders for this until you switch it on.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
-                }
+                NoticeBanner("Sakshay Connect will not send you orders for this until you switch it on.", title = "Paused", tone = Tone.Warning)
             }
             PrimaryButton(
                 if (offer == null) "Add my stock" else "Save",

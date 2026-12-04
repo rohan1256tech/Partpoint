@@ -20,7 +20,7 @@ import { audit } from '../../lib/audit.js';
 import { istDate } from '../../lib/time.js';
 import { decodeCursor, paginate } from '../../lib/cursor.js';
 import { isUniqueViolation } from '../../lib/db-errors.js';
-import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { snapshotOf, type AddressesService, type AddressSnapshot } from '../addresses/addresses.js';
 import type { SettingsService } from '../settings/settings.service.js';
 import { loadVariantLines, type CartService } from './cart.service.js';
@@ -60,6 +60,8 @@ export interface OrderSummary {
   /** Who fulfils it. Never shown to the retailer, who buys from Partpoint. Null until forwarded. */
   wholesaler: { id: string; businessName: string } | null;
   retailer: { id: string; shopName: string };
+  /** Admin only: waiting for a wholesaler again because the last one handed it back. */
+  handedBack: boolean;
   createdAt: string;
 }
 
@@ -73,6 +75,8 @@ export interface OrderDetail extends OrderSummary {
   commissionPaise: number | null;
   /** What Partpoint pays the wholesaler for these goods; wholesaler and admin only. */
   supplyTotalPaise: number | null;
+  /** What the rider earns for delivering it; admin and delivery partner only. */
+  riderPayPaise: number | null;
   /**
    * Retailer and admin see the full delivery address. The wholesaler sees only the area,
    * since the delivery partner (not the wholesaler) takes the goods to the shop.
@@ -373,6 +377,9 @@ export class OrdersService {
         businessName: wholesalerProfiles.businessName,
         shopName: retailerProfiles.shopName,
         itemCount: sql<number>`(SELECT count(*)::int FROM order_items oi WHERE oi.order_id = ${orders.id})`,
+        supplyTotal: sql<string | null>`(SELECT sum(oi.supply_unit_price_paise * oi.qty) FROM order_items oi WHERE oi.order_id = ${orders.id})`,
+        handedBack: sql<boolean>`(${orders.status} = 'placed' AND EXISTS (SELECT 1 FROM order_events e
+          WHERE e.order_id = ${orders.id} AND e.status = 'placed' AND e.note LIKE 'Returned by wholesaler%'))`,
       })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
@@ -384,7 +391,7 @@ export class OrdersService {
     const mapped = rows.map((r) => ({
       id: r.order.id,
       createdAt: r.order.createdAt,
-      summary: this.summary(viewer, r.order, r.businessName, r.shopName, r.itemCount),
+      summary: this.summary(viewer, r.order, r.businessName, r.shopName, r.itemCount, r.supplyTotal === null ? null : Number(r.supplyTotal), r.handedBack),
     }));
     const { page, nextCursor } = paginate(mapped, q.limit);
     return { items: page.map((p) => p.summary), nextCursor };
@@ -448,15 +455,30 @@ export class OrdersService {
     const supplyTotal = items.every((i) => i.supplyUnitPricePaise !== null)
       ? items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0)
       : null;
+    // A wholesaler sees only what Partpoint pays them, never what Partpoint sells the goods for.
+    const asSupplier = viewer === 'wholesaler';
+    const riderPay =
+      viewer === 'admin' || viewer === 'delivery'
+        ? (o.deliveryEarningPaise ?? (await this.settings.get()).deliveryEarningPaise)
+        : null;
 
     return {
-      ...this.summary(viewer, o, row.businessName, row.shopName, items.length),
+      ...this.summary(
+        viewer,
+        o,
+        row.businessName,
+        row.shopName,
+        items.length,
+        supplyTotal,
+        o.status === 'placed' && events.some((e) => e.status === 'placed' && e.note?.startsWith('Returned by wholesaler')),
+      ),
       payLater: bill
         ? { state: bill.state, dueDays: bill.dueDays, dueAt: bill.dueAt, paidPaise: bill.paidPaise, remainingPaise: bill.remainingPaise }
         : null,
-      subtotalPaise: o.subtotalPaise,
-      discountPaise: o.discountPaise,
-      deliveryFeePaise: o.deliveryFeePaise,
+      subtotalPaise: asSupplier ? (supplyTotal ?? 0) : o.subtotalPaise,
+      discountPaise: asSupplier ? 0 : o.discountPaise,
+      deliveryFeePaise: asSupplier ? 0 : o.deliveryFeePaise,
+      riderPayPaise: riderPay,
       commissionPaise: viewer === 'admin' && o.wholesalerId ? o.commissionPaise : null,
       supplyTotalPaise: seesSupply ? supplyTotal : null,
       address: fullAddress ? address : area,
@@ -480,8 +502,8 @@ export class OrdersService {
         hsnCode: i.hsnCode,
         gstRateBps: i.gstRateBps,
         qty: i.qty,
-        unitPricePaise: i.unitPricePaise,
-        lineTotalPaise: i.lineTotalPaise,
+        unitPricePaise: asSupplier ? (i.supplyUnitPricePaise ?? 0) : i.unitPricePaise,
+        lineTotalPaise: asSupplier ? (i.supplyUnitPricePaise ?? 0) * i.qty : i.lineTotalPaise,
         supplyUnitPricePaise: seesSupply ? i.supplyUnitPricePaise : null,
       })),
       timeline: this.timeline(viewer, events),
@@ -524,17 +546,21 @@ export class OrdersService {
     businessName: string | null,
     shopName: string,
     itemCount: number,
+    supplyTotalPaise: number | null,
+    handedBack = false,
   ): OrderSummary {
     return {
       id: o.id,
       orderNumber: o.orderNumber,
       status: o.status,
-      totalPaise: o.totalPaise,
+      // The wholesaler's total is what they are paid for the goods.
+      totalPaise: viewer === 'wholesaler' ? (supplyTotalPaise ?? 0) : o.totalPaise,
       paymentMethod: o.paymentMethod,
       itemCount,
       wholesaler:
         viewer !== 'retailer' && o.wholesalerId ? { id: o.wholesalerId, businessName: businessName ?? '' } : null,
       retailer: { id: o.retailerId, shopName },
+      handedBack: viewer === 'admin' && handedBack,
       createdAt: o.createdAt.toISOString(),
     };
   }
@@ -654,6 +680,7 @@ export class OrdersService {
    */
   async forward(adminId: string, orderId: string, input: z.infer<typeof forwardBody>, ip: string): Promise<OrderDetail> {
     const created: string[] = [];
+    const riderPay = input.riderPayPaise ?? (await this.settings.get()).deliveryEarningPaise;
     await this.db.transaction(async (tx) => {
       const [o] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
       if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
@@ -744,6 +771,7 @@ export class OrdersService {
           deliveryFeePaise: t.deliveryFeePaise,
           totalPaise: t.totalPaise,
           commissionPaise: marginFor(t, supply),
+          deliveryEarningPaise: riderPay,
         };
         let partId = orderId;
         if (idx === 0) {
@@ -787,7 +815,7 @@ export class OrdersService {
         action: 'order.forward',
         entity: 'order',
         entityId: orderId,
-        data: { parts: parts.map((p) => ({ wholesalerId: p.wholesalerId, items: p.items.map((i) => i.id) })) },
+        data: { parts: parts.map((p) => ({ wholesalerId: p.wholesalerId, items: p.items.map((i) => i.id) })), riderPayPaise: riderPay },
         ip,
       });
     });
@@ -799,7 +827,7 @@ export class OrdersService {
    * A wholesaler that cannot fulfil a forwarded order hands it back to the admin, who forwards
    * it to someone else. Their stock is restored. The retailer's order is not cancelled.
    */
-  async handBack(wholesalerId: string, orderId: string, reason: string): Promise<{ ok: true }> {
+  async handBack(wholesalerId: string, orderId: string, reason: string, ip: string): Promise<{ ok: true }> {
     await this.db.transaction(async (tx) => {
       const [o] = await tx
         .select({ status: orders.status })
@@ -817,7 +845,16 @@ export class OrdersService {
         .set({ status: 'placed', wholesalerId: null, commissionPaise: 0 })
         .where(eq(orders.id, orderId));
       await tx.insert(orderEvents).values({ orderId, status: 'placed', actorId: wholesalerId, note: `Returned by wholesaler: ${reason}` });
+      await audit(tx, {
+        actorId: wholesalerId,
+        action: 'order.hand_back',
+        entity: 'order',
+        entityId: orderId,
+        data: { from: o.status, reason },
+        ip,
+      });
     });
+    // No push: admins work in the web panel, which refreshes itself and marks the order as handed back.
     return { ok: true };
   }
 
@@ -832,11 +869,13 @@ export class OrdersService {
     ip: string,
   ): Promise<OrderDetail> {
     const rule = TRANSITIONS[action];
-    if (!(rule.by as readonly OrderViewer[]).includes(viewer)) throw new Error(`${viewer} cannot ${action}`);
+    if (!(rule.by as readonly OrderViewer[]).includes(viewer)) {
+      throw forbidden('FORBIDDEN', 'You cannot change this order this way');
+    }
 
-    await this.db.transaction(async (tx) => {
+    const changed = await this.db.transaction(async (tx) => {
       const [o] = await tx
-        .select({ status: orders.status, wholesalerId: orders.wholesalerId })
+        .select({ status: orders.status, wholesalerId: orders.wholesalerId, checkoutId: orders.checkoutId })
         .from(orders)
         .where(and(eq(orders.id, orderId), this.scope(viewer, userId)))
         .for('update');
@@ -845,28 +884,55 @@ export class OrdersService {
         throw conflict('INVALID_STATUS_TRANSITION', `An order that is ${o.status.replace(/_/g, ' ')} cannot be changed this way`);
       }
 
-      await tx
-        .update(orders)
-        .set({ status: rule.to, ...(rule.to === 'cancelled' ? { cancelReason: note } : {}) })
-        .where(eq(orders.id, orderId));
-      await tx.insert(orderEvents).values({ orderId, status: rule.to, actorId: userId, note });
-      // Packed = ready to dispatch: the GST invoice is issued now.
-      if (rule.to === 'packed') await assignInvoice(tx, orderId);
-
-      // Goods never left the wholesaler, so the stock goes back on sale.
-      if (rule.to === 'cancelled' && o.wholesalerId) await this.restoreStock(tx, orderId, o.wholesalerId);
-      if (viewer === 'admin') {
-        await audit(tx, {
-          actorId: userId,
-          action: `order.${action}`,
-          entity: 'order',
-          entityId: orderId,
-          data: { from: o.status, ...(note ? { note } : {}) },
-          ip,
-        });
+      // A retailer cancels the whole checkout, never one part of a split order: the delivery fee
+      // and coupon were worked out for all the parts together. If any part is already being
+      // packed or delivered, nothing is cancelled.
+      let targets = [{ id: orderId, status: o.status, wholesalerId: o.wholesalerId }];
+      if (action === 'cancelByRetailer') {
+        const parts = await tx
+          .select({ id: orders.id, status: orders.status, wholesalerId: orders.wholesalerId })
+          .from(orders)
+          .where(eq(orders.checkoutId, o.checkoutId))
+          .orderBy(asc(orders.id))
+          .for('update');
+        const live = parts.filter((p) => p.status !== 'cancelled');
+        if (live.some((p) => !(rule.from as readonly OrderStatus[]).includes(p.status))) {
+          throw conflict(
+            'ORDER_PARTLY_PROCESSED',
+            'Part of this order is already being packed or delivered, so it cannot be cancelled now. Contact support for help',
+          );
+        }
+        targets = live;
       }
+
+      for (const t of targets) {
+        await tx
+          .update(orders)
+          .set({ status: rule.to, ...(rule.to === 'cancelled' ? { cancelReason: note } : {}) })
+          .where(eq(orders.id, t.id));
+        await tx.insert(orderEvents).values({ orderId: t.id, status: rule.to, actorId: userId, note });
+        // Packed = ready to dispatch: the GST invoice is issued now.
+        if (rule.to === 'packed') await assignInvoice(tx, t.id);
+        // Goods never left the wholesaler, so the stock goes back on sale.
+        if (rule.to === 'cancelled' && t.wholesalerId) await this.restoreStock(tx, t.id, t.wholesalerId);
+        if (viewer === 'admin') {
+          await audit(tx, {
+            actorId: userId,
+            action: `order.${action}`,
+            entity: 'order',
+            entityId: t.id,
+            data: { from: t.status, ...(note ? { note } : {}) },
+            ip,
+          });
+        }
+      }
+      return targets.map((t) => t.id);
     });
-    this.notifications.orderChanged(orderId, rule.to);
+    for (const id of changed) {
+      this.notifications.orderChanged(id, rule.to);
+      // A packed order may be on riders' screens as an open job.
+      if (rule.to === 'cancelled') this.notifications.jobGone(id);
+    }
     if (rule.to === 'packed') this.notifications.offerJob(orderId);
     return this.get(viewer, userId, orderId);
   }

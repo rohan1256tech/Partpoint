@@ -156,6 +156,7 @@ fun HomeScreen(
     vm: HomeViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 60_000) { vm.reload() }
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val feed by vm.feed.state.collectAsStateWithLifecycle()
     val grid = rememberLazyGridState()

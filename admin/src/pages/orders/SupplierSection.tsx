@@ -3,7 +3,8 @@ import { IconSparkles } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { OrderDetail, SupplierOptions } from '../../api/types';
+import type { OrderDetail, PlatformSettings, SupplierOptions } from '../../api/types';
+import { RupeeInput } from '../../components/MoneyInput';
 import { rupees } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
@@ -16,13 +17,17 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
     queryKey: ['order-suppliers', o.id],
     queryFn: () => api.get<SupplierOptions>(`/v1/admin/orders/${o.id}/suppliers`),
   });
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.get<PlatformSettings>('/v1/admin/settings') });
+  // What the rider earns; starts at the default from Settings. Null = not edited yet.
+  const [riderPay, setRiderPay] = useState<number | null>(null);
+  const pay = riderPay ?? o.riderPayPaise ?? settings.data?.deliveryEarningPaise ?? 0;
   const [mode, setMode] = useState<'whole' | 'split'>('whole');
   const [picks, setPicks] = useState<Record<string, string | null>>({});
   const all = [...invalidate, ['order-suppliers', o.id]];
 
   const forward = useAction({
     run: (body: { wholesalerId?: string; assignments?: { itemId: string; wholesalerId: string }[] }) =>
-      api.post<OrderDetail>(`/v1/admin/orders/${o.id}/forward`, body),
+      api.post<OrderDetail>(`/v1/admin/orders/${o.id}/forward`, { ...body, riderPayPaise: pay }),
     success: (r: OrderDetail) =>
       r.siblings.length ? `Split into ${r.siblings.length + 1} orders and forwarded` : `Forwarded to ${r.wholesaler?.businessName ?? 'the wholesaler'}`,
     invalidate: all,
@@ -34,6 +39,19 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
   if (options.error || !data) return <Alert color="red">{errorMessage(options.error)}</Alert>;
 
   const goods = o.subtotalPaise - o.discountPaise;
+  const riderPayInput = (
+    <RupeeInput
+      label="Rider pay for this delivery"
+      description={
+        o.siblings.length || mode === 'split'
+          ? 'Paid for each part, since each part is a separate pickup. You can raise it later if no rider takes the job.'
+          : 'Shown to riders with the job offer. You can raise it later if no rider takes the job.'
+      }
+      paise={pay}
+      onPaise={(p) => setRiderPay(p ?? 0)}
+      w={300}
+    />
+  );
   const full = data.wholesalers.filter((w) => w.coversAll);
   const suggested = data.wholesalers.find((w) => w.id === data.suggestedWholesalerId);
   const splitReady = data.items.every((i) => picks[i.id]);
@@ -61,6 +79,7 @@ export function SupplierSection({ o, invalidate }: { o: OrderDetail; invalidate:
       <Text size="sm" c="dimmed">
         Deliver to {data.deliveryArea.city}, {data.deliveryArea.pincode}. The retailer only ever sees Sakshay Connect.
       </Text>
+      {riderPayInput}
 
       {mode === 'whole' ? (
         <>

@@ -1,5 +1,15 @@
 package `in`.partpoint.app.shop
 
+import `in`.partpoint.core.ui.StatusHero
+import `in`.partpoint.core.ui.SectionCard
+import `in`.partpoint.core.ui.InfoRow
+import `in`.partpoint.core.ui.ItemLine
+import `in`.partpoint.core.ui.BillRow
+import `in`.partpoint.core.ui.CardDivider
+import `in`.partpoint.core.ui.NoticeBanner
+import `in`.partpoint.core.ui.Tone
+import `in`.partpoint.core.ui.StepProgress
+import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.Load
 import `in`.partpoint.core.ui.LoadingViewModel
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +36,8 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -175,8 +187,13 @@ private fun ProductBody(
                 Text(p.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 if (p.ratingCount > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Star, null, tint = BrandColors.Amber, modifier = Modifier.size(18.dp))
-                        Text(" %.1f · %d review%s".format(p.ratingAvg, p.ratingCount, if (p.ratingCount == 1) "" else "s"), style = MaterialTheme.typography.bodyMedium)
+                        Surface(shape = RoundedCornerShape(8.dp), color = SavingGreen) {
+                            Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("%.1f".format(p.ratingAvg), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                                Icon(Icons.Outlined.Star, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Text("  ${p.ratingCount} rating${if (p.ratingCount == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (selected != null) {
@@ -185,7 +202,7 @@ private fun ProductBody(
                 }
 
                 if (variants.size > 1) {
-                    Text("Choose", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                    Text("Choose a variant", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         variants.forEach { v ->
                             FilterChip(
@@ -202,23 +219,15 @@ private fun ProductBody(
 
                 StockLine(selected)
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Verified, null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                            Text("Sold and delivered by Sakshay Connect", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("Checked before dispatch · GST invoice with every order", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                // Three promises, side by side, like the big marketplaces.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    TrustBadge(Icons.Outlined.Verified, "Checked before dispatch", Modifier.weight(1f))
+                    TrustBadge(Icons.Outlined.Receipt, "GST invoice included", Modifier.weight(1f))
+                    TrustBadge(Icons.Outlined.LocalShipping, "Delivered by Sakshay Connect", Modifier.weight(1f))
                 }
 
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Details", style = MaterialTheme.typography.titleSmall)
+                SectionCard(title = "Product details") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val details = listOfNotNull(
                             p.partNumber?.let { "Part number" to it },
                             p.brand?.let { "Brand" to it.name },
@@ -239,12 +248,25 @@ private fun ProductBody(
                 }
 
                 if (page.reviews.isNotEmpty()) {
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("Reviews", style = MaterialTheme.typography.titleMedium)
-                    page.reviews.take(5).forEach { r ->
-                        Column(Modifier.padding(vertical = 6.dp)) {
-                            Text("★".repeat(r.rating) + "☆".repeat(5 - r.rating) + "  ${r.reviewerName} · ${date(r.createdAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (!r.comment.isNullOrBlank()) Text(r.comment, style = MaterialTheme.typography.bodyMedium)
+                    SectionCard(title = "Reviews from shops", icon = Icons.Outlined.Star) {
+                        page.reviews.take(5).forEachIndexed { i, r ->
+                            if (i > 0) CardDivider()
+                            Row(verticalAlignment = Alignment.Top) {
+                                // Initial in a circle, like an avatar.
+                                Surface(shape = androidx.compose.foundation.shape.CircleShape, color = BrandColors.YellowSoft, modifier = Modifier.size(36.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(r.reviewerName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = BrandColors.Ink)
+                                    }
+                                }
+                                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(r.reviewerName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        Text(date(r.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text("★".repeat(r.rating) + "☆".repeat(5 - r.rating), color = BrandColors.Amber, style = MaterialTheme.typography.bodyMedium)
+                                    if (!r.comment.isNullOrBlank()) Text(r.comment, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
                         }
                     }
                 }
@@ -359,4 +381,15 @@ private fun StockLine(v: Variant?) {
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.Medium,
     )
+}
+
+/** A small promise tile: icon over two lines of text. */
+@Composable
+private fun TrustBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, modifier: Modifier = Modifier) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
+        Column(Modifier.padding(10.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, null, tint = BrandColors.Green, modifier = Modifier.size(22.dp))
+            Text(text, style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center, minLines = 2, maxLines = 2)
+        }
+    }
 }

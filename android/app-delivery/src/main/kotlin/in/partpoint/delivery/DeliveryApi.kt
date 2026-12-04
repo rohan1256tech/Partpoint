@@ -71,6 +71,8 @@ data class Job(
     val items: List<JobItem> = emptyList(),
     val deliveryAccepted: Boolean = false,
     val deliveredAt: String? = null,
+    /** What the rider earns for this delivery (set by the admin when forwarding). */
+    val riderPayPaise: Long? = null,
     val createdAt: String,
 ) {
     /** Assigned but not yet accepted: an offer the rider can take or decline. */
