@@ -23,13 +23,13 @@ import { IconPlus } from '@tabler/icons-react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { CreditAccount, CreditPayment, Page, PayLaterBill, PayLaterTotals, UserListItem } from '../../api/types';
+import type { CreditAccount, CreditPayment, Page, PayLaterBill, PayLaterTotals, UserListItem, PlatformSettings } from '../../api/types';
 import { PayLaterBadge } from '../orders/PayLaterInfo';
-import { date, dateTime, humanize, istToday, units } from '../../lib/format';
+import { date, dateTime, humanize, istToday, points } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
 const REFRESH = [['pay-later'], ['orders'], ['order']];
-const methodLabel = (m: string) => (m === 'upi' ? 'UPI' : m === 'cash' ? 'In hand' : humanize(m));
+const methodLabel = (m: string) => (m === 'upi' ? 'Online' : m === 'cash' ? 'In hand' : humanize(m));
 const toPaise = (v: string | number) => Math.round(Number(v) * 100);
 
 function Total({ label, paise, color }: { label: string; paise: number; color?: string }) {
@@ -39,7 +39,7 @@ function Total({ label, paise, color }: { label: string; paise: number; color?: 
         {label}
       </Text>
       <Text fz={26} fw={800} c={paise > 0 ? color : undefined}>
-        {units(paise)}
+        {points(paise)}
       </Text>
     </Paper>
   );
@@ -47,7 +47,7 @@ function Total({ label, paise, color }: { label: string; paise: number; color?: 
 
 /**
  * Which retailers and shops are paired. A paired retailer can settle on delivery through the rider and,
- * when a limit is set, settle later. The units are owed to the shop, not to Rabzo.
+ * when a limit is set, settle later. The points are owed to the shop, not to Rabzo.
  */
 export function PayLaterPage() {
   const [tab, setTab] = useState<'bills' | 'accounts'>('accounts');
@@ -80,7 +80,7 @@ export function PayLaterPage() {
         onChange={(v) => setTab(v as typeof tab)}
         data={[
           { value: 'accounts', label: `Pairs (${items.length})` },
-          { value: 'bills', label: 'Settle Later bills' },
+          { value: 'bills', label: 'Settle Later orders' },
         ]}
       />
       {tab === 'bills' ? <Bills accounts={items} /> : <Accounts items={items} onEdit={setEditing} />}
@@ -126,7 +126,7 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
                 ) : (
                   <>
                 <Text size="sm">
-                  {units(a.usedPaise)} of {units(a.creditLimitPaise)}
+                  {points(a.usedPaise)} of {points(a.creditLimitPaise)}
                 </Text>
                 <Progress
                   size="sm"
@@ -138,7 +138,7 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
                 )}
               </Table.Td>
               <Table.Td ta="right" c={a.overduePaise > 0 ? 'red' : 'dimmed'}>
-                {units(a.overduePaise)}
+                {points(a.overduePaise)}
               </Table.Td>
               <Table.Td>{a.dueDays}</Table.Td>
               <Table.Td>
@@ -189,7 +189,9 @@ function AccountModal({ account, onClose }: { account: CreditAccount | null; onC
   const [retailerId, setRetailerId] = useState<string | null>(null);
   const [wholesalerId, setWholesalerId] = useState<string | null>(null);
   const [limit, setLimit] = useState<string | number>(account ? account.creditLimitPaise / 100 : 0);
-  const [days, setDays] = useState<string | number>(account?.dueDays ?? 15);
+  const [typedDays, setDays] = useState<string | number | null>(account?.dueDays ?? null);
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.get<PlatformSettings>('/v1/admin/settings'), enabled: !account });
+  const days = typedDays ?? settings.data?.settleLaterDays ?? 15;
   const [onDelivery, setOnDelivery] = useState(account?.onDelivery ?? true);
   const [active, setActive] = useState(account?.isActive ?? true);
 
@@ -217,14 +219,14 @@ function AccountModal({ account, onClose }: { account: CreditAccount | null; onC
         )}
         <Switch
           label="Settle on delivery"
-          description="The rider collects the units at the door and hands them to the shop."
+          description="The rider collects the points at the door and hands them to the shop."
           checked={onDelivery}
           onChange={(e) => setOnDelivery(e.currentTarget.checked)}
         />
-        <NumberInput label="Settle Later limit" description="The most this retailer can owe the shop at one time. 0 = no settling later." suffix=" units" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
+        <NumberInput label="Settle Later limit" description="The most this retailer can owe the shop at one time. 0 = no settling later." suffix=" points" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
         <NumberInput
           label="Days to settle after delivery"
-          description="For new orders. Existing bills keep their due dates."
+          description="For new orders. Existing orders keep their dates."
           min={1}
           max={365}
           allowDecimal={false}
@@ -234,7 +236,7 @@ function AccountModal({ account, onClose }: { account: CreditAccount | null; onC
         {account && (
           <Switch
             label="Can be used for new orders"
-            description="Turning this off does not cancel existing bills."
+            description="Turning this off does not change existing orders."
             checked={active}
             onChange={(e) => setActive(e.currentTarget.checked)}
           />
@@ -282,8 +284,8 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
       </Group>
       {bills.error && <Alert color="red">{errorMessage(bills.error)}</Alert>}
       {bills.isLoading && <Loader />}
-      {bills.data?.items.length === 0 && <Alert color="blue">No bills here.</Alert>}
-      {bills.data?.hasMore && <Alert color="orange">Only the first 500 bills are shown. Choose a pair to see the rest. The totals above include every bill.</Alert>}
+      {bills.data?.items.length === 0 && <Alert color="blue">No orders here.</Alert>}
+      {bills.data?.hasMore && <Alert color="orange">Only the first 500 orders are shown. Choose a pair to see the rest. The totals above include every bill.</Alert>}
       {!!bills.data?.items.length && (
         <Table.ScrollContainer minWidth={900}>
           <Table verticalSpacing="xs">
@@ -307,9 +309,9 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
                   </Table.Td>
                   <Table.Td>{b.retailer.shopName}</Table.Td>
                   <Table.Td>{b.wholesaler?.businessName ?? '—'}</Table.Td>
-                  <Table.Td ta="right">{units(b.totalPaise)}</Table.Td>
+                  <Table.Td ta="right">{points(b.totalPaise)}</Table.Td>
                   <Table.Td ta="right" fw={600}>
-                    {units(b.remainingPaise)}
+                    {points(b.remainingPaise)}
                   </Table.Td>
                   <Table.Td>{b.dueAt ? date(b.dueAt) : `${b.dueDays} days after delivery`}</Table.Td>
                   <Table.Td>
@@ -382,7 +384,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
         <Group>
           <PayLaterBadge state={bill.state} />
           <Text size="sm">
-            {units(bill.paidPaise)} settled of {units(bill.totalPaise)}. <b>{units(bill.remainingPaise)} left.</b>
+            {points(bill.paidPaise)} settled of {points(bill.totalPaise)}. <b>{points(bill.remainingPaise)} left.</b>
           </Text>
         </Group>
 
@@ -392,7 +394,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
             <Group justify="space-between">
               <div>
                 <Text fw={600} td={p.voidedAt ? 'line-through' : undefined}>
-                  {units(p.amountPaise)} · {methodLabel(p.method)}
+                  {points(p.amountPaise)} · {methodLabel(p.method)}
                 </Text>
                 <Text size="xs" c="dimmed">
                   {dateTime(p.paidAt)}
@@ -430,7 +432,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
             <Group grow>
               <NumberInput
                 label="Received by the shop"
-                suffix=" units"
+                suffix=" points"
                 min={0}
                 decimalScale={2}
                 thousandSeparator=","
@@ -444,7 +446,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
                 allowDeselect={false}
                 value={method}
                 onChange={(v) => setMethod(v ?? 'upi')}
-                data={['upi', 'cash', 'bank_transfer', 'cheque', 'other'].map((m) => ({ value: m, label: methodLabel(m) }))}
+                data={['upi', 'cash', 'other'].map((m) => ({ value: m, label: methodLabel(m) }))}
               />
             </Group>
             <Group grow>

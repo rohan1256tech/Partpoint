@@ -406,6 +406,14 @@ export interface PlatformSettings {
   minOrderPaise: number;
   deliveryEarningPaise: number;
   riderSearchMinutes: number;
+  offerRepeatMinutes: number;
+  offerStopMinutes: number;
+  maxActiveDeliveries: number;
+  deliveryCodeTries: number;
+  shopWaitMinutes: number;
+  riderWaitMinutes: number;
+  lowStockPieces: number;
+  settleLaterDays: number;
 }
 
 export interface DeletionRequest {

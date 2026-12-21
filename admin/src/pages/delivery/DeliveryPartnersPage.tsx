@@ -14,7 +14,7 @@ export function DeliveryPartnersPage() {
     queryKey: ['delivery-partners', filter],
     queryFn: () =>
       api.get<{ items: DeliveryPartner[] }>('/v1/admin/delivery-partners', filter === 'available' ? { available: 'true' } : {}),
-    refetchInterval: 30_000,
+    refetchInterval: 15_000,
   });
   const partners = data?.items ?? [];
 
@@ -26,20 +26,20 @@ export function DeliveryPartnersPage() {
         value={filter}
         onChange={(v) => setFilter(v as 'available' | 'all')}
         data={[
-          { value: 'available', label: 'Available now' },
+          { value: 'available', label: 'Online now' },
           { value: 'all', label: 'All approved' },
         ]}
       />
       <Text size="sm" c="dimmed">
-        Riders switch availability in the Rabzo Delivery app. New riders appear here once approved under Users.
+        Riders go online and offline in the Rabzo Delivery app. They cannot go offline while they have a delivery. New riders appear here once approved under Users.
       </Text>
       {error && <Alert color="red">{errorMessage(error)}</Alert>}
       {isLoading ? (
         <Loader />
       ) : partners.length === 0 ? (
-        <EmptyState icon={IconTruckDelivery} title={filter === 'available' ? 'No riders available right now' : 'No approved riders yet'}>
+        <EmptyState icon={IconTruckDelivery} title={filter === 'available' ? 'No riders online right now' : 'No approved riders yet'}>
           {filter === 'available'
-            ? 'Riders appear here when they switch to available in the Rabzo Delivery app.'
+            ? 'Riders appear here when they go online in the Rabzo Delivery app.'
             : 'Riders sign up in the Rabzo Delivery app; approve them under Users.'}
         </EmptyState>
       ) : (
@@ -49,7 +49,7 @@ export function DeliveryPartnersPage() {
               <Table.Th>Rider</Table.Th>
               <Table.Th>Phone</Table.Th>
               <Table.Th>Vehicle</Table.Th>
-              <Table.Th>Availability</Table.Th>
+              <Table.Th>Status</Table.Th>
               <Table.Th ta="right">Active deliveries</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -62,11 +62,11 @@ export function DeliveryPartnersPage() {
                 <Table.Td>
                   {p.isAvailable ? (
                     <Badge color="green" variant="light">
-                      Available
+                      Online
                     </Badge>
                   ) : (
                     <Badge color="gray" variant="light">
-                      Off duty
+                      Offline
                     </Badge>
                   )}
                 </Table.Td>

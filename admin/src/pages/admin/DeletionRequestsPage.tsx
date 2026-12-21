@@ -97,7 +97,7 @@ export function DeletionRequestsPage() {
             </Text>
             <Alert color="yellow">
               Confirm the request with the person first (call the number or reply to the email): the web form does not prove who sent it.
-              Deleting erases their personal data and cannot be undone; order records are kept for GST.
+              Deleting erases their personal data and cannot be undone; order records are kept as the law requires.
             </Alert>
             {!open.userId && <Text size="sm" c="dimmed">No account matches this contact. Completing just closes the request.</Text>}
             <Textarea label="Note" description="Required when rejecting." value={note} onChange={(e) => setNote(e.currentTarget.value)} maxLength={500} />

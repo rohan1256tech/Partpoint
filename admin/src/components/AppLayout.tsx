@@ -85,7 +85,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     ],
   },
   {
-    group: 'Units',
+    group: 'Points and reports',
     items: [
       { to: '/shop-pairs', label: 'Shop pairs', icon: IconBuildingStore },
       { to: '/settlements', label: 'Settlements', icon: IconArrowsExchange },

@@ -64,7 +64,7 @@ import `in`.partpoint.core.auth.push.PushRegistrar
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
 import `in`.partpoint.core.ui.BrandColors as Brand
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import `in`.partpoint.core.ui.distance
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.delay
@@ -170,7 +170,7 @@ fun JobOfferPopup(onTaken: (orderId: String) -> Unit, vm: JobPopupViewModel = hi
                         Column(Modifier.weight(1f)) {
                             Text("New delivery", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                if (o.unitsPaise > 0) units(o.unitsPaise) else "Delivery job",
+                                if (o.pointsPaise > 0) points(o.pointsPaise) else "Delivery job",
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -184,7 +184,7 @@ fun JobOfferPopup(onTaken: (orderId: String) -> Unit, vm: JobPopupViewModel = hi
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Leg(Icons.Outlined.Storefront, "Pickup", listOfNotNull(o.pickupName, job?.pickup?.full() ?: o.pickupCity.ifBlank { null }).joinToString(", "))
                             Leg(Icons.Outlined.LocationOn, "Drop", job?.drop?.full() ?: "${o.dropCity} ${o.dropPincode}".trim())
-                            val facts = listOfNotNull(job?.distanceKm?.let { "${distance(it)} trip" }, job?.collectPaise?.let { "Collect ${units(it)} at the door" })
+                            val facts = listOfNotNull(job?.distanceKm?.let { "${distance(it)} trip" }, job?.collectPaise?.let { "Collect ${points(it)} at the door" })
                             if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         }
                     }

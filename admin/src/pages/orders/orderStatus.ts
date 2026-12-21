@@ -44,7 +44,5 @@ export const SETTLE_LABEL: Record<PaymentMethod, string> = {
 /** Packed orders wait for a rider; assigned ones can be reassigned until pickup. */
 export const ASSIGNABLE: readonly OrderStatus[] = ['packed', 'assigned'];
 
-/** An invoice exists once the wholesaler has packed the order. */
-export const INVOICED: readonly OrderStatus[] = ['packed', 'assigned', 'picked_up', 'out_for_delivery', 'delivered'];
-
-export const DELIVERY_OTP_MAX_ATTEMPTS = 5;
+/** From this many wrong delivery codes on, the admin sees them. The limit itself is in Settings. */
+export const WRONG_CODES_SHOWN = 3;

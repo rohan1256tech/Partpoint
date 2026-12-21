@@ -143,7 +143,7 @@ export class ReportsService {
     return toCsv(
       [
         'Order number', 'Placed at (IST)', 'Status', 'Retailer', 'City', 'PIN code', 'Wholesaler',
-        'Subtotal (units)', 'Discount (units)', 'Delivery fee (units)', 'Total (units)', 'Commission (units)', 'Delivered at (IST)', 'Cancel reason',
+        'Subtotal (points)', 'Discount (points)', 'Delivery (points)', 'Total (points)', 'Rabzo share (points)', 'Delivered at (IST)', 'Cancel reason',
       ],
       rows.map((r) => [
         r.order_number,
@@ -243,7 +243,7 @@ export const wholesalerReportRoutes: FastifyPluginAsync<Deps> = async (app, { re
     const report = await reports.wholesalerSales(currentUser(req).id, q.from, q.to);
     if (q.format === 'json') return report;
     const csv = toCsv(
-      ['Product', 'Variant', 'Quantity', 'Sales (units)'],
+      ['Product', 'Variant', 'Quantity', 'Sales (points)'],
       report.products.map((p) => [p.name, p.variant, p.qty, rupees(p.salesPaise)]),
     );
     return sendCsv(reply, `sales-${q.from}-to-${q.to}.csv`, csv);

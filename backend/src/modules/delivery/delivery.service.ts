@@ -5,11 +5,11 @@ import type { AddressSnapshot } from '../addresses/addresses.js';
 import { audit } from '../../lib/audit.js';
 import { istBoundaries } from '../../lib/time.js';
 import { AppError, badRequest, conflict, notFound, tooManyRequests } from '../../lib/errors.js';
-import { checkDeliveryOtp, DELIVERY_OTP_MAX_ATTEMPTS } from '../orders/delivery-otp.js';
+import { checkDeliveryOtp } from '../orders/delivery-otp.js';
 import type { OrderStatus } from '../orders/orders.service.js';
-import { MAX_ACTIVE_JOBS, type NotificationService } from '../notifications/notifications.service.js';
+import type { NotificationService } from '../notifications/notifications.service.js';
 import { distanceKm } from '../../lib/geo.js';
-import { units } from '../../lib/units.js';
+import { points } from '../../lib/points.js';
 import type { SettingsService } from '../settings/settings.service.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -57,6 +57,9 @@ export interface EarningsSummary {
   recent: { orderId: string; orderNumber: string; amountPaise: number; deliveredAt: string; paidOut: boolean }[];
 }
 
+const activeJobsOf = (partnerId: string) =>
+  and(eq(orders.deliveryPartnerId, partnerId), sql`${orders.status} IN ('assigned', 'picked_up', 'out_for_delivery')`);
+
 export class DeliveryService {
   constructor(
     private readonly db: Database,
@@ -94,7 +97,17 @@ export class DeliveryService {
   }
 
   async setAvailability(partnerId: string, isAvailable: boolean): Promise<{ isAvailable: boolean }> {
-    await this.db.update(deliveryProfiles).set({ isAvailable }).where(eq(deliveryProfiles.userId, partnerId));
+    await this.db.transaction(async (tx) => {
+      // The same lock as claim(), so a job cannot be taken while the rider goes offline.
+      await tx.select({ id: deliveryProfiles.userId }).from(deliveryProfiles).where(eq(deliveryProfiles.userId, partnerId)).for('update');
+      if (!isAvailable) {
+        const active = await tx.$count(orders, activeJobsOf(partnerId));
+        if (active > 0) {
+          throw conflict('ACTIVE_DELIVERIES', `Finish your ${active === 1 ? 'delivery' : `${active} deliveries`} first, then go offline`);
+        }
+      }
+      await tx.update(deliveryProfiles).set({ isAvailable }).where(eq(deliveryProfiles.userId, partnerId));
+    });
     if (isAvailable) await this.offerWaiting(partnerId);
     return { isAvailable };
   }
@@ -164,12 +177,12 @@ export class DeliveryService {
   }
 
   /**
-   * Runs every half minute (index.ts). Packed orders nobody took are offered to riders again every
-   * two minutes for half an hour, and handed to the admin after the search time in the settings.
+   * Runs every half minute (index.ts). Packed orders nobody took are offered to riders again and
+   * again for a while (times in the settings), and handed to the admin after the search time in the settings.
    * Each update claims its rows, so several API processes never ring twice.
    */
   async sweep(): Promise<{ reoffered: number; escalated: number }> {
-    const { riderSearchMinutes } = await this.settings.get();
+    const { riderSearchMinutes, offerRepeatMinutes, offerStopMinutes } = await this.settings.get();
     const waiting = and(eq(orders.status, 'packed'), isNull(orders.deliveryPartnerId));
     const escalated = await this.db
       .update(orders)
@@ -182,8 +195,8 @@ export class DeliveryService {
       .where(
         and(
           waiting,
-          sql`${orders.lastOfferedAt} < now() - interval '2 minutes'`,
-          sql`${orders.packedAt} > now() - interval '30 minutes'`,
+          sql`${orders.lastOfferedAt} < now() - make_interval(mins => ${offerRepeatMinutes}::int)`,
+          sql`${orders.packedAt} > now() - make_interval(mins => ${offerStopMinutes}::int)`,
         ),
       )
       .returning({ id: orders.id });
@@ -196,6 +209,7 @@ export class DeliveryService {
    * one rider win, everyone else gets JOB_TAKEN.
    */
   async claim(partnerId: string, orderId: string): Promise<void> {
+    const { maxActiveDeliveries } = await this.settings.get();
     await this.db.transaction(async (tx) => {
       const [rider] = await tx
         .select({ name: users.name, isAvailable: deliveryProfiles.isAvailable })
@@ -204,12 +218,9 @@ export class DeliveryService {
         .where(eq(users.id, partnerId))
         .for('update', { of: deliveryProfiles }); // two quick taps cannot pass the limit together
       if (!rider?.isAvailable) throw badRequest('PARTNER_UNAVAILABLE', 'Go online to take jobs');
-      const active = await tx.$count(
-        orders,
-        and(eq(orders.deliveryPartnerId, partnerId), sql`${orders.status} IN ('assigned', 'picked_up', 'out_for_delivery')`),
-      );
-      if (active >= MAX_ACTIVE_JOBS) {
-        throw conflict('TOO_MANY_JOBS', `Finish a delivery first. You can have ${MAX_ACTIVE_JOBS} at a time`);
+      const active = await tx.$count(orders, activeJobsOf(partnerId));
+      if (active >= maxActiveDeliveries) {
+        throw conflict('TOO_MANY_JOBS', `Finish a delivery first. You can have ${maxActiveDeliveries} at a time`);
       }
       const taken = await tx
         .update(orders)
@@ -236,7 +247,7 @@ export class DeliveryService {
         .for('update');
       if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
       if (!['placed', 'forwarded', 'accepted', 'packed'].includes(o.status) || o.partner) {
-        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider units can only change before a rider takes the order');
+        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider points can only change before a rider takes the order');
       }
       const before = o.pay ?? (await this.settings.get()).deliveryEarningPaise;
       await tx.update(orders).set({ deliveryEarningPaise: riderPayPaise }).where(eq(orders.id, orderId));
@@ -370,7 +381,7 @@ export class DeliveryService {
       // Never includes the code itself: notifications show on locked screens.
       const ready =
         o.method === 'on_delivery'
-          ? `keep your delivery code and ${units(o.total)} ready.`
+          ? `keep your delivery code and ${points(o.total)} ready.`
           : 'keep your delivery code ready. There is nothing to give the rider.';
       this.notifications.notifyUsers([o.retailerId], {
         title: 'Your order is almost there',
@@ -392,6 +403,7 @@ export class DeliveryService {
    * shop, they must first confirm having the amount ([collected]).
    */
   async deliver(partnerId: string, orderId: string, code: string, collected: boolean): Promise<void> {
+    const { deliveryCodeTries } = await this.settings.get();
     const outcome = await this.db.transaction(async (tx) => {
       const o = await this.lockOrder(tx, orderId, partnerId);
       if (o.status !== 'picked_up' && o.status !== 'out_for_delivery') {
@@ -399,9 +411,9 @@ export class DeliveryService {
       }
       const collects = o.paymentMethod === 'on_delivery';
       if (collects && !collected) {
-        throw conflict('COLLECT_FIRST', `Collect ${units(o.totalPaise)} from the retailer, then confirm it`);
+        throw conflict('COLLECT_FIRST', `Collect ${points(o.totalPaise)} from the retailer, then confirm it`);
       }
-      if (o.deliveryOtpAttempts >= DELIVERY_OTP_MAX_ATTEMPTS) {
+      if (o.deliveryOtpAttempts >= deliveryCodeTries) {
         throw tooManyRequests('DELIVERY_OTP_LOCKED', 'Too many wrong codes. Ask the admin to reset the code');
       }
       if (!checkDeliveryOtp(this.otpSecret, orderId, code)) {
@@ -410,7 +422,7 @@ export class DeliveryService {
           .update(orders)
           .set({ deliveryOtpAttempts: sql`${orders.deliveryOtpAttempts} + 1` })
           .where(eq(orders.id, orderId));
-        return { ok: false as const, left: DELIVERY_OTP_MAX_ATTEMPTS - o.deliveryOtpAttempts - 1 };
+        return { ok: false as const, left: deliveryCodeTries - o.deliveryOtpAttempts - 1 };
       }
 
       const now = new Date();

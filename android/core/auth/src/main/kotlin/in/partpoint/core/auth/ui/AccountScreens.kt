@@ -154,10 +154,10 @@ fun AccountActions(vm: SessionViewModel = hiltViewModel(), allowDelete: Boolean 
                 androidx.compose.foundation.layout.Column {
                     Text(
                         "Your name, phone number, addresses, cart and wishlist are erased and you are signed out. " +
-                            "Past orders are kept for GST records. This cannot be undone.",
+                            "Past orders are kept as the law requires. This cannot be undone.",
                     )
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = reason, onValueChange = { reason = it.take(500) }, label = { Text("Reason (optional)") })
+                    OutlinedTextField(value = reason, onValueChange = { reason = it.take(500) }, label = { Text("Reason (optional)") }, placeholder = { Text("I closed my shop") })
                 }
             },
             confirmButton = {

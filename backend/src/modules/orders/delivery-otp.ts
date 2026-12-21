@@ -1,8 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { safeEqual } from '../../lib/crypto.js';
 
-export const DELIVERY_OTP_MAX_ATTEMPTS = 5;
-
 /**
  * The 4-digit code the retailer reads out to the delivery partner at handover.
  * It is derived from a server secret and the order id, so nothing is stored: the retailer's

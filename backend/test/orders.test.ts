@@ -43,7 +43,7 @@ let w1: { id: string; token: string };
 let w2: { id: string; token: string };
 let retailer: { id: string; token: string };
 let addressId: string;
-/** display: 380 units (10+ at 350), 120 in w1's shop (Nashik). battery: 900 units, at least 2, 5 in w2's shop (Pune). */
+/** display: 380 points (10+ at 350), 120 in w1's shop (Nashik). battery: 900 points, at least 2, 5 in w2's shop (Pune). */
 let display: string;
 let battery: string;
 
@@ -320,7 +320,7 @@ describe('coupons and settings', () => {
 
   it('explains why a coupon does not apply', async () => {
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 });
-    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json().couponError).toMatch(/Add 620 units more/);
+    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json().couponError).toMatch(/Add 620 points more/);
     await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 });
     expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json()).toMatchObject({ coupon: null, couponError: expect.stringMatching(/one shop/) });
   });
@@ -441,7 +441,7 @@ describe('settling', () => {
 
     // The rider must have it before the order can be closed.
     const early = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp });
-    expect(early.json()).toMatchObject({ code: 'COLLECT_FIRST', error: 'Collect 760 units from the retailer, then confirm it' });
+    expect(early.json()).toMatchObject({ code: 'COLLECT_FIRST', error: 'Collect 760 points from the retailer, then confirm it' });
     expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).json().code).toBe('NOT_COLLECTED');
     expect((await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp, collected: true })).json().status).toBe('delivered');
 
@@ -472,16 +472,16 @@ describe('settling', () => {
 });
 
 describe('minimum order', () => {
-  it('is 500 units of goods by default, and cannot be set lower', async () => {
+  it('is 500 points of goods by default, and the admin can change it', async () => {
     expect((await http.get('/v1/admin/settings', admin)).json().minOrderPaise).toBe(50_000);
-    expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 49_999 })).statusCode).toBe(400);
+    expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: -1 })).statusCode).toBe(400);
+    expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 0 })).json().minOrderPaise).toBe(0);
     expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 80_000 })).json().minOrderPaise).toBe(80_000);
   });
 
-  it('raises an old saved minimum without losing the other settings', async () => {
+  it('ignores one bad saved value without losing the other settings', async () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
-    // As saved by an older version, which allowed any value.
-    await t.db.insert(settings).values({ key: 'minOrderPaise', value: 0 }).onConflictDoUpdate({ target: settings.key, set: { value: 0 } });
+    await t.db.insert(settings).values({ key: 'minOrderPaise', value: -5 }).onConflictDoUpdate({ target: settings.key, set: { value: -5 } });
     const fresh = await createTestApp();
     try {
       expect((await api(fresh).get('/v1/admin/settings', admin)).json()).toMatchObject({ minOrderPaise: 50_000, deliveryEarningPaise: 3_000 });

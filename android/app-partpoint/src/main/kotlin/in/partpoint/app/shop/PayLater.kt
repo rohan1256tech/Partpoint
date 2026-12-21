@@ -75,7 +75,7 @@ import `in`.partpoint.core.ui.LoadingScreen
 import `in`.partpoint.core.ui.LoadingViewModel
 import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.serialization.Serializable
 import javax.inject.Inject
 
@@ -159,7 +159,7 @@ fun PayLaterCard(p: PayLaterStatus, note: String) {
                 StatusPill(stateLabel(p.state), stateColor(p.state))
             }
             if (p.state != "paid" && p.state != "cancelled") {
-                Text("${units(p.remainingPaise)} left to settle. ${dueText(p.dueAt, p.dueDays)}.", style = MaterialTheme.typography.bodyMedium)
+                Text("${points(p.remainingPaise)} left to settle. ${dueText(p.dueAt, p.dueDays)}.", style = MaterialTheme.typography.bodyMedium)
             }
             Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -244,16 +244,16 @@ private fun PayLaterList(vm: LoadingViewModel<PayLaterOverview>, onBack: () -> U
                     item {
                         BrandHero {
                             Text(if (forSeller) "Retailers still have to settle" else "Still to settle with your shops", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelLarge)
-                            Text(units(d.totals.owedPaise), color = Color.White, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                            Text(points(d.totals.owedPaise), color = Color.White, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
                             if (d.totals.overduePaise > 0) {
-                                Text("${units(d.totals.overduePaise)} are overdue", color = Color(0xFFFF8A8F), style = MaterialTheme.typography.titleSmall)
+                                Text("${points(d.totals.overduePaise)} are overdue", color = Color(0xFFFF8A8F), style = MaterialTheme.typography.titleSmall)
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 when {
                                     forSeller -> "Retailers settle with you directly. Record what you receive here."
                                     !d.enabled -> "None of your shops has set up Settle Later with you yet. Ask Rabzo to pair you."
-                                    d.totals.overduePaise > 0 -> "Settle your overdue bills to use Settle Later again with that shop."
+                                    d.totals.overduePaise > 0 -> "Settle your overdue orders to use Settle Later again with that shop."
                                     else -> "Choose \"Settle later\" at checkout with the shops below."
                                 },
                                 color = Color.White.copy(alpha = 0.85f),
@@ -264,7 +264,7 @@ private fun PayLaterList(vm: LoadingViewModel<PayLaterOverview>, onBack: () -> U
                     if (d.pairs.isNotEmpty()) {
                         item { Text("Your paired shops", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
                         items(d.pairs, key = { "pair-" + it.shop.id }) { PairCard(it) }
-                        item { Text("Bills", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
+                        item { Text("Orders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
                     }
                     if (d.items.isEmpty()) item { `in`.partpoint.core.ui.MessageState(Icons.Outlined.Schedule, "No Settle Later orders yet", if (forSeller) "Orders that retailers settle later will show here." else "Choose Settle later at checkout to order now and settle within the agreed days.") }
                     items(d.items, key = { it.orderId }) { b -> LaterBill(b, forSeller, onRecord = { recording = b }) { onOrder(b.orderId) } }
@@ -286,15 +286,15 @@ private fun PairCard(p: ShopPair) {
         Text(p.shop.businessName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         if (p.onDelivery) Text("Settle on delivery is on.", style = MaterialTheme.typography.bodyMedium)
         if (p.limitPaise > 0) {
-            BillRow("Settle Later limit", units(p.limitPaise))
-            BillRow("Left to use", units(p.availablePaise.coerceAtLeast(0)))
+            BillRow("Settle Later limit", points(p.limitPaise))
+            BillRow("Left to use", points(p.availablePaise.coerceAtLeast(0)))
             BillRow("Settle within", "${p.dueDays} days of delivery")
         }
-        if (p.overduePaise > 0) Text("${units(p.overduePaise)} are overdue with this shop.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        if (p.overduePaise > 0) Text("${points(p.overduePaise)} are overdue with this shop.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     }
 }
 
-private val HOW = listOf("cash" to "In person", "upi" to "UPI", "bank_transfer" to "Bank transfer", "cheque" to "Cheque", "other" to "Other")
+private val HOW = listOf("cash" to "In person", "upi" to "Online", "other" to "Other")
 
 /** The wholesaler records what a retailer settled. One key per dialog, so a retry never counts twice. */
 @Composable
@@ -310,14 +310,14 @@ private fun ReceivedDialog(b: PayLaterBill, onClose: () -> Unit, save: suspend (
     val valid = paise != null && paise in 1..b.remainingPaise
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        title = { Text("Units received from ${b.retailer.shopName}") },
+        title = { Text("Points received from ${b.retailer.shopName}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     amount,
                     { t -> amount = t.filter { it.isDigit() || it == '.' }.take(11) },
-                    label = { Text("Units") },
-                    supportingText = { Text("${units(b.remainingPaise)} left on ${b.orderNumber}") },
+                    label = { Text("Points") }, placeholder = { Text("1650") },
+                    supportingText = { Text("${points(b.remainingPaise)} left on ${b.orderNumber}") },
                     isError = amount.isNotEmpty() && !valid,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -325,7 +325,7 @@ private fun ReceivedDialog(b: PayLaterBill, onClose: () -> Unit, save: suspend (
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HOW.forEach { (code, label) -> FilterChip(selected = how == code, onClick = { how = code }, label = { Text(label) }) }
                 }
-                OutlinedTextField(reference, { reference = it.take(100) }, label = { Text("Reference (optional)") }, singleLine = true)
+                OutlinedTextField(reference, { reference = it.take(100) }, label = { Text("Reference (optional)") }, placeholder = { Text("Your own note") }, singleLine = true)
                 `in`.partpoint.core.ui.ErrorText(error)
             }
         },
@@ -364,7 +364,7 @@ private fun LaterBill(b: PayLaterBill, forSeller: Boolean, onRecord: () -> Unit,
             }
             Text(b.orderNumber, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                if (b.remainingPaise > 0) "${units(b.remainingPaise)} left of ${units(b.totalPaise)}" else units(b.totalPaise),
+                if (b.remainingPaise > 0) "${points(b.remainingPaise)} left of ${points(b.totalPaise)}" else points(b.totalPaise),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
             )
@@ -372,7 +372,7 @@ private fun LaterBill(b: PayLaterBill, forSeller: Boolean, onRecord: () -> Unit,
                 Text(dueText(b.dueAt, b.dueDays), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (forSeller && b.remainingPaise > 0 && b.state in setOf("due", "overdue")) {
-                SecondaryButton(onClick = onRecord, modifier = Modifier.fillMaxWidth()) { Text("Record units received") }
+                SecondaryButton(onClick = onRecord, modifier = Modifier.fillMaxWidth()) { Text("Record points received") }
             }
         }
     }

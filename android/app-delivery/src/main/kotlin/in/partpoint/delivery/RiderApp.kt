@@ -70,13 +70,13 @@ import `in`.partpoint.core.ui.LoadingScreen
 import `in`.partpoint.core.ui.LoadingViewModel
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.serialization.Serializable
 import javax.inject.Inject
 import kotlin.reflect.KClass
 
 @Serializable data object JobsTab
-@Serializable data object UnitsTab
+@Serializable data object PointsTab
 @Serializable data object ProfileTab
 @Serializable data class JobRoute(val id: String)
 
@@ -84,7 +84,7 @@ private data class TabItem(val route: Any, val type: KClass<*>, val label: Strin
 
 private val TABS = listOf(
     TabItem(JobsTab, JobsTab::class, "Jobs", Icons.Outlined.DeliveryDining, Icons.Filled.DeliveryDining),
-    TabItem(UnitsTab, UnitsTab::class, "Units", Icons.Outlined.Toll, Icons.Filled.Toll),
+    TabItem(PointsTab, PointsTab::class, "Points", Icons.Outlined.Toll, Icons.Filled.Toll),
     TabItem(ProfileTab, ProfileTab::class, "Account", Icons.Outlined.Person, Icons.Filled.Person),
 )
 
@@ -110,7 +110,7 @@ fun RiderApp(me: Me) {
     ) { padding ->
         NavHost(nav, startDestination = JobsTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             composable<JobsTab> { JobsScreen(onJob = { nav.navigate(JobRoute(it)) }) }
-            composable<UnitsTab> { UnitsScreen(onJob = { nav.navigate(JobRoute(it)) }) }
+            composable<PointsTab> { PointsScreen(onJob = { nav.navigate(JobRoute(it)) }) }
             composable<ProfileTab> { ProfileScreen(me) }
             composable<JobRoute> { JobScreen(onBack = { nav.popBackStack() }) }
         }
@@ -126,7 +126,7 @@ private fun NavHostController.switchTo(route: Any) = navigate(route) {
 data class RiderUnits(val earnings: Earnings, val collections: Collections)
 
 @HiltViewModel
-class UnitsViewModel @Inject constructor(private val api: DeliveryApi) : LoadingViewModel<RiderUnits>() {
+class PointsViewModel @Inject constructor(private val api: DeliveryApi) : LoadingViewModel<RiderUnits>() {
     init {
         reload()
     }
@@ -140,12 +140,12 @@ class UnitsViewModel @Inject constructor(private val api: DeliveryApi) : Loading
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UnitsScreen(onJob: (String) -> Unit, vm: UnitsViewModel = hiltViewModel()) {
+fun PointsScreen(onJob: (String) -> Unit, vm: PointsViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.reload() }
     `in`.partpoint.core.auth.push.RefreshOnOrderPush { vm.reload() }
-    Scaffold(topBar = { TopAppBar(title = { Text("Units") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Points") }) }) { padding ->
         when (val s = state) {
             Load.Loading -> LoadingScreen()
             is Load.Failed -> ErrorState(s.message) { vm.reload() }
@@ -155,12 +155,12 @@ fun UnitsScreen(onJob: (String) -> Unit, vm: UnitsViewModel = hiltViewModel()) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     StatusHero(
                         eyebrow = "Yours today",
-                        title = units(e.todayPaise),
-                        subtitle = if (e.unpaidPaise > 0) "${units(e.unpaidPaise)} still to reach you from Rabzo" else "Nothing waiting: everything has been settled with you",
+                        title = points(e.todayPaise),
+                        subtitle = if (e.unpaidPaise > 0) "${points(e.unpaidPaise)} still to reach you from Rabzo" else "Nothing waiting: everything has been settled with you",
                     )
                     if (held.items.isNotEmpty()) {
                         SectionCard(title = "Hand over to wholesalers", icon = Icons.Outlined.Storefront, highlight = true) {
-                            Text("You are holding ${units(held.totalPaise)} for these shops. It leaves this list when the shop confirms it has it.", style = MaterialTheme.typography.bodyMedium)
+                            Text("You are holding ${points(held.totalPaise)} for these shops. It leaves this list when the shop confirms it has it.", style = MaterialTheme.typography.bodyMedium)
                             held.items.forEach { c ->
                                 CardDivider()
                                 Row(Modifier.clickable { onJob(c.orderId) }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -168,18 +168,18 @@ fun UnitsScreen(onJob: (String) -> Unit, vm: UnitsViewModel = hiltViewModel()) {
                                         Text(listOf(c.shop.name, c.shop.city).filter { it.isNotBlank() }.joinToString(", "), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                         Text("${c.orderNumber} · collected ${dateTime(c.collectedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Text(units(c.amountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(points(c.amountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Stat("Last 7 days", units(e.last7DaysPaise), Modifier.weight(1f))
-                        Stat("This month", units(e.thisMonthPaise), Modifier.weight(1f))
+                        Stat("Last 7 days", points(e.last7DaysPaise), Modifier.weight(1f))
+                        Stat("This month", points(e.thisMonthPaise), Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Stat("Deliveries", e.deliveredCount.toString(), Modifier.weight(1f))
-                        Stat("All time", units(e.allTimePaise), Modifier.weight(1f))
+                        Stat("All time", points(e.allTimePaise), Modifier.weight(1f))
                     }
                     if (e.recent.isNotEmpty()) {
                         SectionCard(title = "Recent deliveries", icon = Icons.Outlined.DeliveryDining) {
@@ -192,7 +192,7 @@ fun UnitsScreen(onJob: (String) -> Unit, vm: UnitsViewModel = hiltViewModel()) {
                                         Text(dateTime(r.deliveredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                                        Text(units(r.amountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(points(r.amountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                         `in`.partpoint.core.ui.StatusPill(
                                             if (r.paidOut) "Settled" else "To come",
                                             if (r.paidOut) androidx.compose.ui.graphics.Color(0xFF15803D) else androidx.compose.ui.graphics.Color(0xFFB7791F),

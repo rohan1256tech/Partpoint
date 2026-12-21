@@ -85,8 +85,8 @@ fun AccountScreen(me: Me, onOrders: () -> Unit, onPayLater: () -> Unit, onAddres
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ProfileHeader(me.name, "Retailer", listOfNotNull(me.phone?.let { "+91 ${PhoneNumber.display(it)}" }, me.email), badge = "Verified business")
             MenuCard {
-                MenuRow(Icons.Outlined.Receipt, "My orders", "Track orders and download GST invoices", onOrders)
-                MenuRow(Icons.Outlined.Schedule, "Settle Later", "Your paired shops, limits and due dates", onPayLater)
+                MenuRow(Icons.Outlined.Receipt, "My orders", "Track your orders", onOrders)
+                MenuRow(Icons.Outlined.Schedule, "Settle Later", "Your paired shops, limits and dates", onPayLater)
                 MenuRow(Icons.Outlined.LocationOn, "Saved addresses", "Where we deliver your parts", onAddresses)
                 MenuRow(Icons.Outlined.FavoriteBorder, "Wishlist", "Parts you saved for later", onWishlist)
             }

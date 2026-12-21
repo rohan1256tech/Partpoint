@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,7 +97,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.Tone
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.partIcon
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -302,7 +303,7 @@ private fun ProductRow(p: ProductSummary, onClick: () -> Unit) {
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row {
-                    Text(p.minPricePaise?.let { units(it) } ?: "No rate yet", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(p.minPricePaise?.let { points(it) } ?: "No points yet", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Text(
                         if (p.totalStock <= 0) "Out of stock" else pieces(p.totalStock),
                         style = MaterialTheme.typography.bodyMedium,
@@ -361,6 +362,13 @@ class SellerProductViewModel @Inject constructor(private val api: SellerApi, pri
             else -> "Saved"
         }
     }) { api.updateVariant(variantId, patch) }
+
+    /** Takes the whole product off sale, or puts it back, without touching the stock. */
+    fun sell(on: Boolean, tell: suspend (String) -> Unit) = change(tell, { _, _ -> if (on) "On sale again" else "Not for sale now. Your stock is kept." }) {
+        var last = api.product(id)
+        last.variants.filter { it.isActive != on }.forEach { last = api.updateVariant(it.id, VariantPatch(isActive = on)) }
+        last
+    }
 
     fun addVariant(body: VariantBody, tell: suspend (String) -> Unit) = change(tell, { _, _ -> "Added" }) { api.addVariant(id, body) }
 
@@ -423,11 +431,23 @@ fun SellerProductScreen(onBack: () -> Unit, onEdit: () -> Unit, vm: SellerProduc
                         "blocked" -> item { NoticeBanner((p.statusReason ?: "Please check the details.") + " Change it, and it goes back to Rabzo for approval.", title = "Not approved", tone = Tone.Error) }
                         "hidden" -> item { NoticeBanner((p.statusReason ?: "Rabzo has taken this product off sale.") + " Changing it sends it for approval again.", title = "Hidden", tone = Tone.Warning) }
                     }
+                    if (published) item {
+                        val selling = p.variants.any { it.isActive }
+                        SectionCard(highlight = !selling) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (selling) "On sale in your shop" else "Not for sale", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(if (selling) "Switch off to stop selling it. Your stock is kept." else "Retailers cannot order it. Switch on to sell it again.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = selling, enabled = !busy, onCheckedChange = { vm.sell(it, tell) })
+                            }
+                        }
+                    }
                     item { PhotoStrip(p, editable = !published, busy = busy, onAdd = { vm.addPhotos(it, tell) }, onRemove = { vm.removePhoto(it, tell) }) }
                     item {
                         Column {
-                            Text("Stock and rates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            if (published) Text("Fewer pieces and pausing apply at once. More pieces and new rates go to Rabzo for approval. To change the name, photos or description, ask Rabzo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Stock and points", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (published) Text("Fewer pieces and pausing apply at once. More pieces and new points go to Rabzo for approval. To change the name, photos or description, ask Rabzo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     items(p.variants, key = { it.id }) { v -> VariantCard(v, published, busy) { vm.saveVariant(v.id, it, tell) } }
@@ -450,12 +470,15 @@ private fun PhotoStrip(p: ProductDetail, editable: Boolean, busy: Boolean, onAdd
     val room = (MAX_PHOTOS - p.images.size).coerceAtLeast(0)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { if (it.isNotEmpty()) onAdd(it.take(room)) }
     if (p.images.isEmpty() && !editable) return
+    val photos = p.images.sortedBy { it.sortOrder }
+    var open by remember { mutableStateOf<Int?>(null) }
+    open?.let { `in`.partpoint.core.ui.PhotoViewer(photos.map { i -> i.url }, it) { open = null } }
     SectionCard(title = "Photos", icon = Icons.Outlined.PhotoLibrary) {
         if (p.images.isEmpty()) Text("Products with clear photos sell better.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            p.images.sortedBy { it.sortOrder }.forEach { image ->
+            photos.forEachIndexed { i, image ->
                 Box {
-                    RemoteImage(image.url, Modifier.size(104.dp), corner = 14.dp)
+                    RemoteImage(image.url, Modifier.size(104.dp).clickable(onClickLabel = "View larger") { open = i }, corner = 14.dp)
                     if (editable) FilledIconButton(onClick = { onRemove(image.id) }, enabled = !busy, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(30.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Remove photo", modifier = Modifier.size(18.dp))
                     }
@@ -471,11 +494,11 @@ private fun PhotoStrip(p: ProductDetail, editable: Boolean, busy: Boolean, onAdd
     }
 }
 
-/** "+20 pieces, rate 900 units": what a request asks for. */
+/** "+20 pieces, new points 900": what a request asks for. */
 internal fun changeText(addStock: Int, newPricePaise: Long?, newMrpPaise: Long?) = listOfNotNull(
     addStock.takeIf { it > 0 }?.let { "+${pieces(it)}" },
-    newPricePaise?.let { "rate ${units(it)}" },
-    newMrpPaise?.let { "MRP ${units(it)}" },
+    newPricePaise?.let { "new points ${points(it)}" },
+    newMrpPaise?.let { "list points ${points(it)}" },
 ).joinToString(", ")
 
 private fun PendingChange.text() = changeText(addStock, newPricePaise, newMrpPaise)
@@ -507,14 +530,14 @@ private fun VariantCard(v: Variant, published: Boolean, busy: Boolean, onSave: (
                     color = if (v.stockQty <= 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(if (v.isActive) "Selling" else "Paused", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
+            Text(if (v.isActive) "Selling" else "Not selling", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
             Switch(checked = v.isActive, enabled = !busy, onCheckedChange = { onSave(VariantPatch(isActive = it)) })
         }
         v.pendingChange?.let { NoticeBanner("${it.text()}. Asked on ${dateTime(it.createdAt)}. Saving a new change replaces it.", title = "Waiting for approval", icon = Icons.Outlined.HourglassTop) }
-        NumberField("Pieces in stock", stock, Modifier.fillMaxWidth(), decimal = false) { stock = it }
+        NumberField("Pieces in stock", stock, Modifier.fillMaxWidth(), decimal = false, hint = "50") { stock = it }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Rate (units)", rate, Modifier.weight(1f)) { rate = it }
-            NumberField("MRP (units)", mrp, Modifier.weight(1f)) { mrp = it }
+            NumberField("Points", rate, Modifier.weight(1f), hint = "1650") { rate = it }
+            NumberField("List points", mrp, Modifier.weight(1f), hint = "2000") { mrp = it }
         }
         problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         if (changed) PrimaryButton(if (needsApproval) "Send for approval" else "Save", enabled = stockQty != null && problem == null, loading = busy, onClick = { onSave(patch) })
@@ -523,18 +546,19 @@ private fun VariantCard(v: Variant, published: Boolean, busy: Boolean, onSave: (
 
 /** What is wrong with the two amounts, if anything. The server checks the same. */
 internal fun rateProblem(ratePaise: Long?, mrpPaise: Long?): String? = when {
-    ratePaise == null || ratePaise <= 0 -> "Enter the rate in units, e.g. 1650"
-    mrpPaise == null || mrpPaise <= 0 -> "Enter the MRP in units"
-    ratePaise > mrpPaise -> "The rate cannot be higher than the MRP"
+    ratePaise == null || ratePaise <= 0 -> "Enter the points, e.g. 1650"
+    mrpPaise == null || mrpPaise <= 0 -> "Enter the list points"
+    ratePaise > mrpPaise -> "The points cannot be higher than the list points"
     else -> null
 }
 
 @Composable
-internal fun NumberField(label: String, value: String, modifier: Modifier = Modifier, decimal: Boolean = true, onChange: (String) -> Unit) {
+internal fun NumberField(label: String, value: String, modifier: Modifier = Modifier, decimal: Boolean = true, hint: String? = null, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
         onValueChange = { t -> onChange(t.filter { it.isDigit() || (decimal && it == '.') }.take(if (decimal) 11 else 7)) },
         label = { Text(label) },
+        placeholder = hint?.let { { Text(it) } },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number),
         modifier = modifier,
@@ -587,7 +611,7 @@ fun RequestsScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: Requests
             is Load.Ready -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { vm.reload(pullToRefresh = true) }, modifier = Modifier.padding(padding)) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (s.data.waiting.isEmpty() && s.data.done.isEmpty()) {
-                        item { Box(Modifier.padding(top = 32.dp)) { MessageState(Icons.Outlined.Inventory2, "No requests yet", "When you add pieces or change a rate on a published product, Rabzo approves it first. It shows here.") } }
+                        item { Box(Modifier.padding(top = 32.dp)) { MessageState(Icons.Outlined.Inventory2, "No requests yet", "When you add pieces or change the points of a published product, Rabzo approves it first. It shows here.") } }
                     }
                     if (s.data.waiting.isNotEmpty()) item { Text("Waiting for approval", style = MaterialTheme.typography.titleSmall) }
                     items(s.data.waiting, key = { it.id }) { r -> RequestRow(r) { onProduct(r.product.id) } }

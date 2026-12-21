@@ -8,7 +8,6 @@ import {
   Drawer,
   FileButton,
   Group,
-  Image,
   Loader,
   NumberInput,
   Paper,
@@ -26,14 +25,14 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../../api/client';
 import type { Brand, Category, Page, PresignedUpload, ProductDetail, UserListItem, Variant } from '../../api/types';
-import { UnitsInput } from '../../components/MoneyInput';
-import { count, dateTime, units } from '../../lib/format';
+import { PointsInput } from '../../components/MoneyInput';
+import { ZoomImage } from '../../components/ZoomImage';
+import { count, dateTime, points } from '../../lib/format';
 import { toWebp } from '../../lib/image';
 import { useAction } from '../../lib/mutations';
 import { changeText } from './changeText';
 import { ProductStatusBadge } from './ProductsPage';
 
-const GST_RATES = [0, 500, 1200, 1800, 2800, 4000];
 
 interface DetailsForm {
   wholesalerId: string | null;
@@ -63,18 +62,18 @@ const emptyVariant = (): VariantForm => ({ name: '', sku: '', mrpPaise: null, pr
 function variantProblems(v: VariantForm): string[] {
   const out: string[] = [];
   if (!v.name.trim()) out.push('Give the variant a name, e.g. “Black” or “With frame”');
-  if (!v.mrpPaise) out.push('Enter the MRP');
-  if (!v.pricePaise) out.push('Enter the rate');
-  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('The rate cannot be higher than the MRP');
+  if (!v.mrpPaise) out.push('Enter the list points');
+  if (!v.pricePaise) out.push('Enter the points');
+  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('The points cannot be higher than the list points');
   let prevQty = v.minOrderQty;
   let prevPrice = v.pricePaise ?? Infinity;
   for (const s of [...v.slabs].sort((a, b) => (a.minQty ?? 0) - (b.minQty ?? 0))) {
     if (!s.minQty || !s.pricePaise) {
-      out.push('Fill in or remove the empty bulk rate row');
+      out.push('Fill in or remove the empty bulk offer row');
       break;
     }
     if (s.minQty <= prevQty) out.push(`Bulk quantity ${s.minQty} must be above ${prevQty}`);
-    else if (s.pricePaise >= prevPrice) out.push(`Bulk rate for ${s.minQty}+ must be lower than the one before it`);
+    else if (s.pricePaise >= prevPrice) out.push(`Bulk points for ${s.minQty}+ must be lower than the one before it`);
     prevQty = s.minQty;
     prevPrice = s.pricePaise;
   }
@@ -170,7 +169,7 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
       <DetailsFields value={details} onChange={setDetails} withShop />
       <Divider label="Variants" labelPosition="left" />
       <Text size="sm" c="dimmed">
-        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Rates are in units (1 unit = ₹1), GST included.
+        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Points are per piece.
       </Text>
       {variants.map((v, i) => (
         <Paper key={i} withBorder p="sm" radius="md">
@@ -299,7 +298,7 @@ function EditProduct({ p }: { p: ProductDetail }) {
         </Button>
       </Group>
 
-      <Divider label="Variants, rates and stock" labelPosition="left" />
+      <Divider label="Variants, points and stock" labelPosition="left" />
       <VariantsSection p={p} />
     </Stack>
   );
@@ -362,7 +361,7 @@ function ImagesSection({ p }: { p: ProductDetail }) {
         <SimpleGrid cols={5} spacing="xs">
           {p.images.map((img) => (
             <div key={img.id} style={{ position: 'relative' }}>
-              <Image src={img.url} radius="sm" h={88} fit="cover" alt="" />
+              <ZoomImage src={img.url} h={88} />
               <ActionIcon
                 size="sm"
                 color="red"
@@ -424,9 +423,9 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
             )}
           </Group>
           <Text size="sm">
-            {units(v.pricePaise)}{' '}
+            {points(v.pricePaise)}{' '}
             <Text span size="xs" c="dimmed" td="line-through">
-              {units(v.mrpPaise)}
+              {points(v.mrpPaise)}
             </Text>
             {v.minOrderQty > 1 && (
               <Text span size="xs" c="dimmed">
@@ -437,7 +436,7 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
           </Text>
           {v.slabs.length > 0 && (
             <Text size="xs" c="dimmed">
-              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${units(s.pricePaise)}`).join(', ')}
+              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${points(s.pricePaise)}`).join(', ')}
             </Text>
           )}
         </div>
@@ -552,6 +551,7 @@ function DetailsFields({ value: d, onChange, withShop }: { value: DetailsForm; o
       )}
       <TextInput
         label="Product name"
+        placeholder="Display combo for Aero A15"
         description="Say what it is and which phones it fits, e.g. “Display combo for Aero A15”."
         required
         value={d.name}
@@ -575,26 +575,11 @@ function DetailsFields({ value: d, onChange, withShop }: { value: DetailsForm; o
           onChange={(v) => onChange({ ...d, brandId: v })}
           data={(brands.data?.items ?? []).filter((b) => b.isActive || b.id === d.brandId).map((b) => ({ value: b.id, label: b.name }))}
         />
-        <TextInput label="Part number" value={d.partNumber} maxLength={60} onChange={(e) => onChange({ ...d, partNumber: e.currentTarget.value })} />
-        <Group grow gap="xs">
-          <TextInput
-            label="HSN code"
-            placeholder="85177900"
-            value={d.hsnCode}
-            error={d.hsnCode && !/^(\d{4}|\d{6}|\d{8})$/.test(d.hsnCode) ? '4, 6 or 8 digits' : undefined}
-            onChange={(e) => onChange({ ...d, hsnCode: e.currentTarget.value.replace(/\D/g, '').slice(0, 8) })}
-          />
-          <Select
-            label="GST"
-            value={String(d.gstRateBps)}
-            onChange={(v) => onChange({ ...d, gstRateBps: Number(v ?? 1800) })}
-            data={GST_RATES.map((r) => ({ value: String(r), label: `${r / 100}%` }))}
-            allowDeselect={false}
-          />
-        </Group>
+        <TextInput label="Part number (optional)" placeholder="A15-LCD-01" value={d.partNumber} maxLength={60} onChange={(e) => onChange({ ...d, partNumber: e.currentTarget.value })} />
       </SimpleGrid>
       <Textarea
         label="Description"
+        placeholder="Fits Aero A15 and A15s. Original quality. 6 months warranty."
         description="Compatible models, quality grade, warranty. Retailers see this on the product page."
         autosize
         minRows={2}
@@ -612,21 +597,22 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
     <Stack gap="xs">
       <SimpleGrid cols={2}>
         <TextInput label="Variant" placeholder="Black, With frame, Pack of 10…" value={v.name} maxLength={80} onChange={(e) => onChange({ ...v, name: e.currentTarget.value })} />
-        <TextInput label="SKU (optional)" value={v.sku} maxLength={60} onChange={(e) => onChange({ ...v, sku: e.currentTarget.value })} />
+        <TextInput label="SKU (optional)" placeholder="A15-BLK" value={v.sku} maxLength={60} onChange={(e) => onChange({ ...v, sku: e.currentTarget.value })} />
       </SimpleGrid>
       <SimpleGrid cols={4}>
-        <UnitsInput label="MRP" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
-        <UnitsInput
-          label="Rate"
+        <PointsInput label="List points" description="Shown crossed out" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
+        <PointsInput
+          label="Points"
+          description="What the retailer sees"
           paise={v.pricePaise}
           onPaise={(pricePaise) => onChange({ ...v, pricePaise })}
-          error={v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise ? 'Above MRP' : undefined}
+          error={v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise ? 'Above list points' : undefined}
         />
-        <NumberInput label="Stock (pieces)" min={0} max={1_000_000} allowDecimal={false} value={v.stockQty} onChange={(n) => onChange({ ...v, stockQty: Math.max(0, Number(n) || 0) })} />
-        <NumberInput label="Minimum order" min={1} allowDecimal={false} value={v.minOrderQty} onChange={(n) => onChange({ ...v, minOrderQty: Math.max(1, Number(n) || 1) })} />
+        <NumberInput label="Stock" description="Pieces" min={0} max={1_000_000} allowDecimal={false} value={v.stockQty} onChange={(n) => onChange({ ...v, stockQty: Math.max(0, Number(n) || 0) })} />
+        <NumberInput label="Minimum order" description="Pieces" min={1} allowDecimal={false} value={v.minOrderQty} onChange={(n) => onChange({ ...v, minOrderQty: Math.max(1, Number(n) || 1) })} />
       </SimpleGrid>
       <Text size="xs" fw={600} c="dimmed">
-        Bulk rates (optional)
+        Bulk offers (optional)
       </Text>
       {v.slabs.map((s, i) => (
         <Group key={i} gap="xs" align="flex-end">
@@ -639,14 +625,14 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
             onChange={(n) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, minQty: n === '' ? null : Number(n) } : x)) })}
             w={120}
           />
-          <UnitsInput
+          <PointsInput
             size="xs"
-            label={i === 0 ? 'Rate each' : undefined}
+            label={i === 0 ? 'Points each' : undefined}
             paise={s.pricePaise}
             onPaise={(pricePaise) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, pricePaise } : x)) })}
             w={140}
           />
-          <CloseButton aria-label="Remove bulk rate" onClick={() => onChange({ ...v, slabs: v.slabs.filter((_, j) => j !== i) })} />
+          <CloseButton aria-label="Remove bulk offer" onClick={() => onChange({ ...v, slabs: v.slabs.filter((_, j) => j !== i) })} />
         </Group>
       ))}
       <Group justify="space-between">
@@ -657,7 +643,7 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
           disabled={v.slabs.length >= 5}
           onClick={() => onChange({ ...v, slabs: [...v.slabs, { minQty: null, pricePaise: null }] })}
         >
-          Add bulk rate
+          Add bulk offer
         </Button>
         {withActive && <Switch label="Available to order" checked={v.isActive} onChange={(e) => onChange({ ...v, isActive: e.currentTarget.checked })} />}
       </Group>

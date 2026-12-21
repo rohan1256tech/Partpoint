@@ -6,11 +6,11 @@ import { api, errorMessage } from '../../api/client';
 import type { StockChange } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { Thumb } from '../../components/Thumb';
-import { count, dateTime, units } from '../../lib/format';
+import { count, dateTime, points } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 import { changeText } from './changeText';
 
-/** More stock and new rates that shops asked for on published products. Less stock applies by itself. */
+/** More stock and new points that shops asked for on published products. Less stock applies by itself. */
 export function StockChangesPage() {
   const [status, setStatus] = useState<'pending' | 'done'>('pending');
   const list = useQuery({
@@ -23,7 +23,7 @@ export function StockChangesPage() {
     <Stack>
       <Title order={2}>Stock approvals</Title>
       <Text size="sm" c="dimmed">
-        Shops keep their own stock. Extra stock and new rates on published products go live once you approve them.
+        Shops keep their own stock. Extra stock and new points on published products go live once you approve them.
       </Text>
       <SegmentedControl
         w="fit-content"
@@ -39,7 +39,7 @@ export function StockChangesPage() {
         <Loader />
       ) : items.length === 0 ? (
         <EmptyState icon={IconChecklist} title={status === 'pending' ? 'Nothing to approve' : 'Nothing decided yet'}>
-          Requests appear here when a shop adds stock or changes a rate.
+          Requests appear here when a shop adds stock or changes the points.
         </EmptyState>
       ) : (
         items.map((c) => <ChangeCard key={c.id} c={c} />)
@@ -71,7 +71,7 @@ function ChangeCard({ c }: { c: StockChange }) {
             <Text mt={4}>{changeText(c)}</Text>
             {c.status === 'pending' && (
               <Text size="xs" c="dimmed">
-                Now: {count(c.variant.stockQty)} pieces, rate {units(c.variant.pricePaise)}, MRP {units(c.variant.mrpPaise)}
+                Now: {count(c.variant.stockQty)} pieces, {points(c.variant.pricePaise)}, list {points(c.variant.mrpPaise)}
               </Text>
             )}
             {c.reason && (

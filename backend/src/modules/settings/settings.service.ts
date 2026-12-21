@@ -3,9 +3,6 @@ import type { Database } from '../../db/index.js';
 import { settings } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 
-/** No order can be smaller than this (500 units of goods, before coupons and the delivery fee). */
-export const MIN_ORDER_FLOOR_PAISE = 50_000;
-
 /** Platform-wide settings, editable by the admin. Every key has a safe default. */
 export const SettingsSchema = z.object({
   /** Platform commission on goods value, in basis points (500 = 5%). A wholesaler can have an override. */
@@ -13,11 +10,27 @@ export const SettingsSchema = z.object({
   /** Delivery fee charged per wholesaler order, in paise. */
   deliveryFeePaise: z.number().int().min(0).max(100_000),
   /** Smallest order value per wholesaler, in paise (0 = no minimum). */
-  minOrderPaise: z.number().int().min(MIN_ORDER_FLOOR_PAISE, 'The minimum order cannot be below 500 units').max(10_000_000),
+  minOrderPaise: z.number().int().min(0).max(10_000_000),
   /** What a delivery partner earns per delivered order, in paise. */
   deliveryEarningPaise: z.number().int().min(0).max(100_000),
   /** Minutes to look for a rider before the admin is asked to choose one. */
   riderSearchMinutes: z.number().int().min(1).max(60),
+  /** A packed order nobody took is offered to riders again after this many minutes... */
+  offerRepeatMinutes: z.number().int().min(1).max(30),
+  /** ...until it has waited this long. */
+  offerStopMinutes: z.number().int().min(5).max(240),
+  /** How many deliveries one rider can have at the same time. */
+  maxActiveDeliveries: z.number().int().min(1).max(20),
+  /** Wrong delivery codes allowed before only the admin can unlock the order. */
+  deliveryCodeTries: z.number().int().min(3).max(20),
+  /** Minutes a shop has to answer a new order before the admin is alerted. */
+  shopWaitMinutes: z.number().int().min(1).max(240),
+  /** Minutes a rider chosen by the admin has to accept before the admin is alerted. */
+  riderWaitMinutes: z.number().int().min(1).max(60),
+  /** A product counts as low on stock at this many pieces or fewer. */
+  lowStockPieces: z.number().int().min(0).max(1000),
+  /** Days to settle, filled in for a new shop pair. */
+  settleLaterDays: z.number().int().min(1).max(365),
 });
 export type PlatformSettings = z.infer<typeof SettingsSchema>;
 export const settingsPatch = SettingsSchema.partial().strict();
@@ -25,9 +38,17 @@ export const settingsPatch = SettingsSchema.partial().strict();
 export const DEFAULT_SETTINGS: PlatformSettings = {
   commissionBps: 500,
   deliveryFeePaise: 0,
-  minOrderPaise: MIN_ORDER_FLOOR_PAISE,
+  minOrderPaise: 50_000,
   deliveryEarningPaise: 0,
   riderSearchMinutes: 5,
+  offerRepeatMinutes: 2,
+  offerStopMinutes: 30,
+  maxActiveDeliveries: 3,
+  deliveryCodeTries: 10,
+  shopWaitMinutes: 15,
+  riderWaitMinutes: 5,
+  lowStockPieces: 5,
+  settleLaterDays: 15,
 };
 
 const CACHE_MS = 60_000;
@@ -40,13 +61,14 @@ export class SettingsService {
   async get(): Promise<PlatformSettings> {
     if (this.cache && Date.now() - this.cache.at < CACHE_MS) return this.cache.value;
     const rows = await this.db.select().from(settings);
-    const stored = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    // A value saved before the 500-unit floor existed is raised to it. Otherwise one invalid value
-    // would make every other saved setting (rider pay, fees) fall back to its default.
-    const min = Number(stored.minOrderPaise ?? MIN_ORDER_FLOOR_PAISE);
-    stored.minOrderPaise = Number.isFinite(min) ? Math.max(MIN_ORDER_FLOOR_PAISE, min) : MIN_ORDER_FLOOR_PAISE;
-    const merged = SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...stored });
-    const value = merged.success ? merged.data : DEFAULT_SETTINGS;
+    const value: PlatformSettings = { ...DEFAULT_SETTINGS };
+    // Checked one by one, so a single bad value does not reset all the others.
+    for (const { key, value: stored } of rows) {
+      if (!(key in SettingsSchema.shape)) continue;
+      const k = key as keyof PlatformSettings;
+      const parsed = SettingsSchema.shape[k].safeParse(stored);
+      if (parsed.success) value[k] = parsed.data;
+    }
     this.cache = { at: Date.now(), value };
     return value;
   }

@@ -2,7 +2,7 @@ import { Alert, Badge, Button, Group, Stack, Text, TextInput } from '@mantine/co
 import { useState } from 'react';
 import { api } from '../../api/client';
 import type { OrderDetail, PayLaterState } from '../../api/types';
-import { date, units } from '../../lib/format';
+import { date, points } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
 const STATES: Record<PayLaterState, [string, string]> = {
@@ -40,7 +40,7 @@ export function PayLaterInfo({ o, invalidate }: { o: OrderDetail; invalidate: st
         <Group gap="xs">
           <PayLaterBadge state={p.state} />
           <Text size="sm">
-            {p.dueAt ? `Due ${date(p.dueAt)}` : `Due ${p.dueDays} days after delivery`} · {units(p.paidPaise)} settled, {units(p.remainingPaise)} left
+            {p.dueAt ? `Due ${date(p.dueAt)}` : `Due ${p.dueDays} days after delivery`} · {points(p.paidPaise)} settled, {points(p.remainingPaise)} left
           </Text>
         </Group>
         {o.status === 'placed' && (

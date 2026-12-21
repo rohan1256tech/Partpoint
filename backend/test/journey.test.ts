@@ -189,7 +189,7 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
   expect((await pay(bill.totalPaise - 1_000, 'journey-the-rest')).state).toBe('paid');
 
   // ------------------------------------------------------------ the money adds up
-  // Goods for 3,000 units: 5% commission plus two delivery fees of 40. How it was settled makes no difference.
+  // Goods for 3,000 points: 5% commission plus two delivery fees of 40. How it was settled makes no difference.
   const { balance, toReceive } = await get('/v1/wholesaler/finance', near.token);
   expect(balance).toMatchObject({ deliveredOrders: 2, commissionDuePaise: 15_000 + 2 * 4_000 });
   expect(toReceive).toEqual([]);

@@ -37,7 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /*
- * Building blocks for detail screens (order, job, units) so every app shares one look:
+ * Building blocks for detail screens (order, job, points) so every app shares one look:
  * a dark status hero on top, then white section cards with icon rows.
  */
 

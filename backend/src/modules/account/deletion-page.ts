@@ -39,9 +39,9 @@ export const deletionPage = `<!doctype html>
   </ul>
   <h2>What is kept, and why</h2>
   <ul>
-    <li>Records of past orders and invoices, as required by Indian GST law (retained for 8 years), used for no other purpose</li>
+    <li>Records of past orders, for as long as Indian law requires (currently 8 years), used for no other purpose</li>
   </ul>
-  <p>Accounts with orders in progress or payments not yet settled are closed once those are complete.
+  <p>Accounts with orders in progress or anything not yet settled are closed once those are complete.
      We will contact you on the number or email you give below to confirm the request, usually within 7 days.</p>
 
   <form id="f" novalidate>

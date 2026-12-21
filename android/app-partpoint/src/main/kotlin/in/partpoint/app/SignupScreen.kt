@@ -54,7 +54,6 @@ import javax.inject.Inject
 @HiltViewModel
 class SignupViewModel @Inject constructor(val auth: AuthRepository) : ViewModel()
 
-private val GSTIN = Regex("^\\d{2}[A-Z]{5}\\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 private val PINCODE = Regex("^[1-9]\\d{5}$")
 
 /**
@@ -72,7 +71,6 @@ fun SignupScreen(
     var wholesaler by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var business by remember { mutableStateOf("") }
-    var gstin by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
     var state by remember { mutableStateOf("") }
@@ -83,16 +81,14 @@ fun SignupScreen(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    val gstinOk = gstin.isBlank() || GSTIN.matches(gstin.trim().uppercase())
     val addressOk = !wholesaler || (address.isNotBlank() && city.isNotBlank() && state.isNotBlank() && PINCODE.matches(pincode))
     val credentialsOk = credentialsValid(phone, username, password)
-    val valid = name.isNotBlank() && business.isNotBlank() && gstinOk && addressOk && consent && credentialsOk
+    val valid = name.isNotBlank() && business.isNotBlank() && addressOk && consent && credentialsOk
 
     fun submit() {
         val profile = if (wholesaler) {
             SignupProfile.Wholesaler(
                 businessName = business.trim(),
-                gstin = gstin.trim().uppercase().ifEmpty { null },
                 addressLine = address.trim(),
                 city = city.trim(),
                 state = state.trim(),
@@ -101,7 +97,7 @@ fun SignupScreen(
                 longitude = located?.longitude,
             )
         } else {
-            SignupProfile.Retailer(shopName = business.trim(), gstin = gstin.trim().uppercase().ifEmpty { null })
+            SignupProfile.Retailer(shopName = business.trim())
         }
         val phoneE164 = PhoneNumber.normalize(phone) ?: return
         scope.launch {
@@ -135,24 +131,18 @@ fun SignupScreen(
             CredentialFields(phone, { phone = it }, username, { username = it }, password, { password = it })
 
             FormSection("About you")
-            Field("Your name", name, { name = it }, capitalize = KeyboardCapitalization.Words)
-            Field(if (wholesaler) "Business name" else "Shop name", business, { business = it }, capitalize = KeyboardCapitalization.Words)
-            Field(
-                "GSTIN (optional)",
-                gstin,
-                { gstin = it.uppercase().take(15) },
-                capitalize = KeyboardCapitalization.Characters,
-                error = if (gstinOk) null else "Check the GSTIN: 15 characters, e.g. 27AAPFU0939F1ZV",
-            )
+            Field("Your name", name, { name = it }, hint = "Ravi Sharma", capitalize = KeyboardCapitalization.Words)
+            Field(if (wholesaler) "Business name" else "Shop name", business, { business = it }, hint = "Sharma Mobiles", capitalize = KeyboardCapitalization.Words)
             if (wholesaler) {
                 FormSection("Pickup address")
-                Field("Address", address, { address = it })
-                Field("City", city, { city = it }, capitalize = KeyboardCapitalization.Words)
-                Field("State", state, { state = it }, capitalize = KeyboardCapitalization.Words)
+                Field("Address", address, { address = it }, hint = "Shop 4, Main Road")
+                Field("City", city, { city = it }, hint = "Nashik", capitalize = KeyboardCapitalization.Words)
+                Field("State", state, { state = it }, hint = "Maharashtra", capitalize = KeyboardCapitalization.Words)
                 Field(
                     "PIN code",
                     pincode,
                     { pincode = it.filter(Char::isDigit).take(6) },
+                    hint = "422001",
                     keyboard = KeyboardType.Number,
                     error = if (pincode.isEmpty() || PINCODE.matches(pincode)) null else "Enter the 6-digit PIN code",
                 )
@@ -179,6 +169,7 @@ private fun Field(
     label: String,
     value: String,
     onChange: (String) -> Unit,
+    hint: String? = null,
     capitalize: KeyboardCapitalization = KeyboardCapitalization.Sentences,
     keyboard: KeyboardType = KeyboardType.Text,
     error: String? = null,
@@ -187,6 +178,7 @@ private fun Field(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
+        placeholder = hint?.let { { Text(it) } },
         singleLine = true,
         isError = error != null,
         supportingText = error?.let { { Text(it) } },

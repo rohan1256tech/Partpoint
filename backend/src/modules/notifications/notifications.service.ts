@@ -3,10 +3,9 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { deliveryProfiles, orders, pushTokens, users, wholesalerProfiles } from '../../db/schema.js';
 import type { PushMessage, PushSender } from '../../lib/push.js';
-import { units } from '../../lib/units.js';
+import { points } from '../../lib/points.js';
 
 /** A rider can hold this many deliveries at once; beyond it they are not offered more. */
-export const MAX_ACTIVE_JOBS = 3;
 
 type OrderStatus = (typeof orders.$inferSelect)['status'];
 
@@ -117,9 +116,10 @@ export class NotificationService {
           .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
           .where(eq(orders.id, orderId));
         if (!o || o.status !== 'packed' || o.partner) return;
-        const pay = o.pay ?? (await this.defaultRiderPay());
         const drop = o.address as { city?: string; pincode?: string };
-        const free = await this.riders({ online: true, except: opts.except });
+        const { deliveryEarningPaise, maxActiveDeliveries } = await this.riderSettings();
+        const pay = o.pay ?? deliveryEarningPaise;
+        const free = await this.riders({ onlineBelow: maxActiveDeliveries, except: opts.except });
         const riders = opts.only ? free.filter((id) => id === opts.only) : free;
         if (free.length === 0) {
           await this.db
@@ -128,7 +128,7 @@ export class NotificationService {
             .where(and(eq(orders.id, orderId), eq(orders.status, 'packed'), isNull(orders.noRiderAt)));
         }
         await this.deliver(riders, {
-          title: pay > 0 ? `New delivery · ${units(pay)}` : 'New delivery near you',
+          title: pay > 0 ? `New delivery · ${points(pay)}` : 'New delivery near you',
           body: `Pick up from ${o.businessName}, ${o.city}. Deliver to ${drop.city ?? ''} ${drop.pincode ?? ''}`.trim(),
           data: {
             type: 'job',
@@ -155,13 +155,13 @@ export class NotificationService {
   jobGone(orderId: string, except?: string): void {
     this.track(
       (async () => {
-        const riders = await this.riders({ online: false, except });
+        const riders = await this.riders({ except });
         await this.deliver(riders, { title: '', body: '', data: { type: 'job_gone', orderId }, silent: true, ttlSeconds: 600 });
       })(),
     );
   }
 
-  private async riders(opts: { online: boolean; except?: string | undefined }): Promise<string[]> {
+  private async riders(opts: { /** Online, and with fewer active deliveries than this. */ onlineBelow?: number; except?: string | undefined }): Promise<string[]> {
     const rows = await this.db
       .select({ id: users.id })
       .from(users)
@@ -171,11 +171,11 @@ export class NotificationService {
           eq(users.role, 'delivery'),
           eq(users.status, 'approved'),
           isNull(users.deletedAt),
-          opts.online
+          opts.onlineBelow !== undefined
             ? and(
                 eq(deliveryProfiles.isAvailable, true),
                 sql`(SELECT count(*) FROM orders o WHERE o.delivery_partner_id = ${users.id}
-                  AND o.status IN ('assigned', 'picked_up', 'out_for_delivery')) < ${MAX_ACTIVE_JOBS}`,
+                  AND o.status IN ('assigned', 'picked_up', 'out_for_delivery')) < ${opts.onlineBelow}`,
               )
             : undefined,
           opts.except ? ne(users.id, opts.except) : undefined,
@@ -184,12 +184,9 @@ export class NotificationService {
     return rows.map((r) => r.id);
   }
 
-  /** Rider pay for older orders that have none of their own. Set once settings exist (app.ts). */
-  riderPayDefault: () => Promise<number> = () => Promise.resolve(0);
-
-  private async defaultRiderPay(): Promise<number> {
-    return this.riderPayDefault();
-  }
+  /** Read from the admin's settings. Set once those exist (app.ts). */
+  riderSettings: () => Promise<{ deliveryEarningPaise: number; maxActiveDeliveries: number }> = () =>
+    Promise.resolve({ deliveryEarningPaise: 0, maxActiveDeliveries: 3 });
 
   /** Resolves when every queued notification has finished (tests and graceful shutdown). */
   async idle(): Promise<void> {

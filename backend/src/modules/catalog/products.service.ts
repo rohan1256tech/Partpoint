@@ -17,6 +17,7 @@ import { decodeCursor, paginate } from '../../lib/cursor.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { escapeLike } from '../../lib/like.js';
 import type { PresignedUpload, Storage } from '../../lib/storage.js';
+import type { SettingsService } from '../settings/settings.service.js';
 import type { NotificationService } from '../notifications/notifications.service.js';
 import type {
   adminProductsQuery,
@@ -117,7 +118,7 @@ export interface ProductDetail {
 const RESUBMIT = { status: 'pending', statusReason: null } as const;
 
 const OUT_OF_STOCK = sql`NOT EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active AND sv.stock_qty > 0)`;
-const LOW_STOCK = sql`EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active AND sv.stock_qty <= 5)`;
+const lowStock = (pieces: number) => sql`EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active AND sv.stock_qty <= ${pieces})`;
 
 function changeView(c: typeof variantChanges.$inferSelect): ChangeView {
   return {
@@ -151,6 +152,7 @@ export class ProductsService {
     private readonly db: Database,
     private readonly storage: Storage,
     private readonly notifications: NotificationService,
+    private readonly settings: SettingsService,
   ) {}
 
   // ================================================================ admin: catalog
@@ -441,12 +443,12 @@ export class ProductsService {
 
   // ================================================================ wholesalers: their own shop
 
-  listMine(wholesalerId: string, q: z.infer<typeof myProductsQuery>) {
+  async listMine(wholesalerId: string, q: z.infer<typeof myProductsQuery>) {
     return this.list(OWNER, q, [
       sql`p.wholesaler_id = ${wholesalerId}`,
       q.status ? sql`p.status = ${q.status}` : undefined,
       q.stock === 'out' ? OUT_OF_STOCK : undefined,
-      q.stock === 'low' ? LOW_STOCK : undefined,
+      q.stock === 'low' ? lowStock((await this.settings.get()).lowStockPieces) : undefined,
     ]);
   }
 

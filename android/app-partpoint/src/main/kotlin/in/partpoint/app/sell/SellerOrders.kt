@@ -89,7 +89,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,7 +98,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import `in`.partpoint.app.shop.OrderDetail
 import `in`.partpoint.app.shop.OrderSummary
 import `in`.partpoint.app.shop.dial
-import `in`.partpoint.app.shop.openPdf
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
 import `in`.partpoint.core.ui.ErrorState
@@ -110,7 +108,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.humanize
 import `in`.partpoint.core.ui.orderStatusColor
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -275,7 +273,7 @@ private fun SellerOrderRow(o: OrderSummary, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(units(o.totalPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(points(o.totalPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Text("${o.orderNumber} · ${dateTime(o.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (o.status != "cancelled" && o.status != "delivered") {
@@ -320,15 +318,6 @@ class SellerOrderViewModel @Inject constructor(
     fun pack(onError: (String) -> Unit) = act(onError) { api.pack(id) }
     fun reject(reason: String, onError: (String) -> Unit) = act(onError) { api.reject(id, RejectBody(reason)) }
     fun settled(onError: (String) -> Unit) = act(onError) { api.settled(id) }
-
-    suspend fun invoiceUri(orderNumber: String): Uri {
-        val body = apiCall { api.invoice(id) }
-        val file = withContext(Dispatchers.IO) {
-            val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
-            File(dir, "$orderNumber.pdf").also { f -> body.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } } }
-        }
-        return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -398,8 +387,8 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                             if (idx > 0) CardDivider()
                             ItemLine(
                                 name = i.productName,
-                                detail = "${i.variantName} · ${units(i.unitPricePaise)} each",
-                                amount = units(i.lineTotalPaise),
+                                detail = "${i.variantName} · ${points(i.unitPricePaise)} each",
+                                amount = points(i.lineTotalPaise),
                                 leading = {
                                     Box(contentAlignment = Alignment.BottomEnd) {
                                         `in`.partpoint.core.ui.PartThumb(i.productName)
@@ -418,13 +407,13 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                         }
                     }
 
-                    SectionCard(title = "Units", icon = Icons.Outlined.Receipt) {
-                        BillRow("Items", units(o.subtotalPaise))
-                        if (o.discountPaise > 0) BillRow("Rabzo coupon", "−" + units(o.discountPaise))
-                        if (o.deliveryFeePaise > 0) BillRow("Delivery", units(o.deliveryFeePaise))
+                    SectionCard(title = "Points", icon = Icons.Outlined.Receipt) {
+                        BillRow("Items", points(o.subtotalPaise))
+                        if (o.discountPaise > 0) BillRow("Rabzo coupon", "−" + points(o.discountPaise))
+                        if (o.deliveryFeePaise > 0) BillRow("Delivery", points(o.deliveryFeePaise))
                         CardDivider()
-                        BillRow("Retailer settles", units(o.totalPaise), emphasis = true)
-                        o.commissionPaise?.takeIf { it > 0 }?.let { BillRow("Rabzo's commission", units(it)) }
+                        BillRow("Retailer settles", points(o.totalPaise), emphasis = true)
+                        o.commissionPaise?.takeIf { it > 0 }?.let { BillRow("Rabzo share", points(it)) }
                     }
                     val later = o.payLater
                     if (later != null) `in`.partpoint.app.shop.PayLaterCard(later, "The retailer settles with you. Record what you receive under Settlements.")
@@ -465,23 +454,6 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                         }
                     }
 
-                    if (o.status !in UNPACKED + "cancelled") {
-                        SecondaryButton(onClick = {
-                            scope.launch {
-                                try {
-                                    context.openPdf(vm.invoiceUri(o.orderNumber))
-                                } catch (e: ApiException) {
-                                    snackbar.showSnackbar(e.message ?: "Couldn't download the invoice")
-                                } catch (_: ActivityNotFoundException) {
-                                    snackbar.showSnackbar("Install a PDF viewer to open the invoice")
-                                }
-                            }
-                        }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Outlined.Receipt, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("GST invoice (print and pack it with the parts)")
-                        }
-                    }
                 }
             }
         }
@@ -491,7 +463,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
         val total = (state as? Load.Ready)?.data?.totalPaise ?: 0
         AlertDialog(
             onDismissRequest = { settling = false },
-            title = { Text("Received ${units(total)}?") },
+            title = { Text("Received ${points(total)}?") },
             text = { Text("Confirm only when you have it. This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -516,7 +488,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                             androidx.compose.material3.FilterChip(selected = reason == r, onClick = { reason = r }, label = { Text(r) })
                         }
                     }
-                    OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason") })
+                    OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason") }, placeholder = { Text("This part is sold out") })
                 }
             },
             confirmButton = {
@@ -536,20 +508,20 @@ private fun settleLabel(method: String) = when (method) {
     else -> "Settles directly"
 }
 
-/** How the units of this order reach the wholesaler, and the button that says they have. */
+/** How the points of this order reach the wholesaler, and the button that says they have. */
 @Composable
 private fun SettleCard(o: OrderDetail, busy: Boolean, onReceived: () -> Unit) {
     val onDelivery = o.paymentMethod == "on_delivery"
     SectionCard {
         val (title, body) = when {
-            o.settledAt != null -> "Received" to "You marked ${units(o.totalPaise)} as received on ${dateTime(o.settledAt)}."
-            onDelivery && o.collectedAt != null -> "With the delivery partner" to "${o.deliveryPartner?.name ?: "The delivery partner"} has ${units(o.totalPaise)} for you."
-            onDelivery -> "Settles on delivery" to "The delivery partner takes ${units(o.collectPaise ?: o.totalPaise)} from the retailer and hands it to you."
-            else -> "Settles directly with you" to "Agree with the retailer how they settle ${units(o.totalPaise)}. The delivery partner takes nothing."
+            o.settledAt != null -> "Received" to "You marked ${points(o.totalPaise)} as received on ${dateTime(o.settledAt)}."
+            onDelivery && o.collectedAt != null -> "With the delivery partner" to "${o.deliveryPartner?.name ?: "The delivery partner"} has ${points(o.totalPaise)} for you."
+            onDelivery -> "Settles on delivery" to "The delivery partner takes ${points(o.collectPaise ?: o.totalPaise)} from the retailer and hands it to you."
+            else -> "Settles directly with you" to "Agree with the retailer how they settle ${points(o.totalPaise)}. The delivery partner takes nothing."
         }
         InfoRow(Icons.Outlined.Handshake, "Settlement", title, detail = body)
         val canMark = o.settledAt == null && o.status !in NEW_ORDER && (!onDelivery || o.collectedAt != null)
-        if (canMark) SecondaryButton(onClick = onReceived, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("I have received ${units(o.totalPaise)}") }
+        if (canMark) SecondaryButton(onClick = onReceived, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("I have received ${points(o.totalPaise)}") }
     }
 }
 
@@ -558,9 +530,9 @@ private fun SettleCard(o: OrderDetail, busy: Boolean, onReceived: () -> Unit) {
 private fun NextStep(o: OrderDetail) {
     val text = when (o.status) {
         "placed", "forwarded" -> "Check you have every item, then accept or reject. The retailer is waiting for your answer."
-        "accepted" -> "Pack the items and mark the order packed. The GST invoice is created at that moment."
-        "packed" -> "Packed. The order is offered to nearby delivery partners; one will come to collect it. Keep the parcel and invoice ready."
-        "assigned" -> "A delivery partner is coming to pick this up. Keep the parcel and invoice ready."
+        "accepted" -> "Pack the items and mark the order packed."
+        "packed" -> "Packed. The order is offered to nearby delivery partners; one will come to collect it. Keep the parcel ready."
+        "assigned" -> "A delivery partner is coming to pick this up. Keep the parcel ready."
         "picked_up", "out_for_delivery" -> "Picked up and on its way to the retailer."
         "delivered" -> "Delivered."
         else -> return
