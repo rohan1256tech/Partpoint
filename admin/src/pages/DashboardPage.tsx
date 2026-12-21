@@ -2,23 +2,26 @@ import { Alert, Badge, Button, Group, Loader, Paper, Progress, SimpleGrid, Stack
 import {
   IconAlertTriangle,
   IconBuildingStore,
-  IconCash,
   IconChartLine,
+  IconChecklist,
   IconFlag,
   IconPackage,
+  IconPercentage,
   IconPlus,
   IconReceipt,
   IconTruckDelivery,
   IconUserCheck,
+  IconUserSearch,
   type Icon,
 } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../api/client';
 import type { Dashboard, OrderStatus } from '../api/types';
+import { useAttention } from '../lib/attention';
 import { useSession } from '../auth/context';
 import { DailyColumns } from '../components/DailyColumns';
-import { count, dateTime, humanize, rupees } from '../lib/format';
+import { count, dateTime, humanize, units } from '../lib/format';
 import { ORDER_STATUS_COLOR, ORDER_STATUS_LABEL } from './orders/orderStatus';
 
 const plural = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -37,7 +40,7 @@ function Kpi({ label, value, hint, icon: I, color }: { label: string; value: str
           <Text size="xs" c="dimmed" tt="uppercase" fw={700} style={{ letterSpacing: '0.06em' }}>
             {label}
           </Text>
-          <Text fz={30} fw={800} lh={1.15} mt={6} style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <Text fz={26} fw={800} lh={1.15} mt={6} style={{ fontVariantNumeric: 'tabular-nums' }}>
             {value}
           </Text>
           {hint && (
@@ -79,6 +82,27 @@ function Attention({ to, n, label, hint, icon: I, color }: { to: string; n: numb
           </div>
         </Group>
       </Paper>
+    </UnstyledButton>
+  );
+}
+
+/** One step of the live order flow. */
+function Step({ to, n, label, icon: I }: { to: string; n: number; label: string; icon: Icon }) {
+  return (
+    <UnstyledButton component={Link} to={to}>
+      <Group gap="sm" wrap="nowrap">
+        <ThemeIcon size={42} radius="xl" variant="light" color={n ? 'brand' : 'gray'}>
+          <I size={21} />
+        </ThemeIcon>
+        <div>
+          <Text fz={24} fw={800} lh={1}>
+            {count(n)}
+          </Text>
+          <Text size="sm" c="dimmed">
+            {label}
+          </Text>
+        </div>
+      </Group>
     </UnstyledButton>
   );
 }
@@ -128,6 +152,8 @@ export function DashboardPage() {
     refetchInterval: 60_000,
   });
 
+  const { data: attention } = useAttention();
+
   if (isLoading) return <Loader />;
   if (error || !data) return <Alert color="red">{errorMessage(error)}</Alert>;
 
@@ -162,18 +188,34 @@ export function DashboardPage() {
         <Text fw={700} mb="sm">
           Needs your attention
         </Text>
-        <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>
-          <Attention to="/orders?tab=placed" n={by.placed ?? 0} label="to forward" hint="New orders waiting for a wholesaler" icon={IconAlertTriangle} color="red" />
-          <Attention to="/orders?tab=packed" n={by.packed ?? 0} label="need a rider" hint="Packed; offered to riders, nobody took them yet" icon={IconTruckDelivery} color="orange" />
+        <SimpleGrid cols={{ base: 1, xs: 2, lg: 5 }}>
+          <Attention to="/orders?tab=attention" n={attention?.orders.length ?? 0} label="stuck orders" hint="A shop or rider has not answered" icon={IconAlertTriangle} color="red" />
+          <Attention to="/catalog/products?status=pending" n={attention?.pendingProducts ?? 0} label="new products" hint="Added by shops, waiting to be published" icon={IconPackage} color="orange" />
+          <Attention to="/catalog/stock-changes" n={attention?.pendingStockChanges ?? 0} label="stock updates" hint="More stock or new rates to approve" icon={IconChecklist} color="teal" />
           <Attention to="/users?status=pending" n={data.users.pendingApprovals} label="to approve" hint="New retailers, wholesalers and riders" icon={IconUserCheck} color="blue" />
           <Attention to="/marketing/reviews" n={data.openReviewReports} label="reported reviews" hint="Reviews flagged by users" icon={IconFlag} color="violet" />
         </SimpleGrid>
       </div>
 
+      <Paper p="lg" withBorder shadow="xs">
+        <Group justify="space-between" mb="md">
+          <Text fw={700}>Orders right now</Text>
+          <Text size="xs" c="dimmed">
+            Click a step to see its orders
+          </Text>
+        </Group>
+        <SimpleGrid cols={{ base: 2, sm: 4 }}>
+          <Step to="/orders?tab=placed" n={by.placed ?? 0} label="New, with shop" icon={IconBuildingStore} />
+          <Step to="/orders?tab=accepted" n={by.accepted ?? 0} label="Being packed" icon={IconPackage} />
+          <Step to="/orders?tab=packed" n={by.packed ?? 0} label="Finding a rider" icon={IconUserSearch} />
+          <Step to="/orders?tab=active" n={(by.assigned ?? 0) + (by.picked_up ?? 0) + (by.out_for_delivery ?? 0)} label="With riders" icon={IconTruckDelivery} />
+        </SimpleGrid>
+      </Paper>
+
       <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>
-        <Kpi label="Sales this month" value={rupees(data.sales.gmvThisMonthPaise, { decimals: false })} hint={`Today ${rupees(data.sales.gmvTodayPaise, { decimals: false })}`} icon={IconChartLine} color="teal" />
+        <Kpi label="Sales this month" value={units(data.sales.gmvThisMonthPaise, { decimals: false })} hint={`Today ${units(data.sales.gmvTodayPaise, { decimals: false })}`} icon={IconChartLine} color="teal" />
         <Kpi label="Orders this month" value={count(data.orders.thisMonth)} hint={`Today ${count(data.orders.today)}`} icon={IconPackage} color="blue" />
-        <Kpi label="Margin this month" value={rupees(data.sales.commissionThisMonthPaise, { decimals: false })} hint="On delivered orders" icon={IconCash} color="green" />
+        <Kpi label="Commission this month" value={units(data.sales.commissionThisMonthPaise, { decimals: false })} hint="On delivered orders" icon={IconPercentage} color="green" />
         <Kpi
           label="Active businesses"
           value={count(data.users.retailers + data.users.wholesalers)}
@@ -216,7 +258,7 @@ export function DashboardPage() {
                 </div>
               ))}
               <Text size="xs" c="dimmed" mt="xs">
-                Unpaid rider earnings: <b>{rupees(data.unpaidDeliveryEarningsPaise, { decimals: false })}</b>
+                Rider units to settle: <b>{units(data.unpaidDeliveryEarningsPaise, { decimals: false })}</b>
               </Text>
             </Stack>
           )}
@@ -228,8 +270,8 @@ export function DashboardPage() {
           Top this month
         </Text>
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl">
-          <TopList title="Wholesalers by sales" rows={data.topWholesalers.map((w) => ({ id: w.id, name: w.name, value: rupees(w.gmvPaise, { decimals: false }) }))} />
-          <TopList title="Products by units sold" rows={data.topProducts.map((p) => ({ id: p.id, name: p.name, value: `${count(p.qty)} sold` }))} />
+          <TopList title="Wholesalers by sales" rows={data.topWholesalers.map((w) => ({ id: w.id, name: w.name, value: units(w.gmvPaise, { decimals: false }) }))} />
+          <TopList title="Products by pieces sold" rows={data.topProducts.map((p) => ({ id: p.id, name: p.name, value: `${count(p.qty)} sold` }))} />
         </SimpleGrid>
       </Paper>
     </Stack>

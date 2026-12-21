@@ -30,6 +30,12 @@ const gstin = z
   .trim()
   .toUpperCase()
   .regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'Enter a valid GSTIN');
+/** "MH 12 AB 1234", "dl3cab1234" or the newer "22 BH 1234 AA"; stored without spaces. */
+export const vehicleNumber = z
+  .string('Enter your vehicle number')
+  .trim()
+  .transform((v) => v.toUpperCase().replace(/[\s-]/g, ''))
+  .pipe(z.string().regex(/^([A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}|\d{2}BH\d{4}[A-Z]{1,2})$/, 'Enter a valid vehicle number, like MH12AB1234'));
 const text = (max: number) => z.string().trim().min(1).max(max);
 
 /** Role-specific profile. Admins cannot self-register. */
@@ -47,11 +53,14 @@ export const profileSchema = z.discriminatedUnion('role', [
     city: text(80),
     state: text(80),
     pincode: z.string().regex(/^[1-9]\d{5}$/, 'Enter a valid 6-digit PIN code'),
+    /** Where the shop is, when the person was in it and allowed location. */
+    latitude: z.number().min(-90).max(90).optional(),
+    longitude: z.number().min(-180).max(180).optional(),
   }),
   z.object({
     role: z.literal('delivery'),
-    vehicleType: text(40).optional(),
-    vehicleNumber: text(20).optional(),
+    vehicleType: z.string('Choose your vehicle').trim().min(1, 'Choose your vehicle').max(40),
+    vehicleNumber,
   }),
 ]);
 export type ProfileInput = z.infer<typeof profileSchema>;

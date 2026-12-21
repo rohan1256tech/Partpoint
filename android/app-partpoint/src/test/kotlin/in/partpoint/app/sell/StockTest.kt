@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StockTest {
-    @Test fun `typed rupees become paise`() {
+    @Test fun `typed units become paise`() {
         assertEquals(165000L, textToPaise("1650"))
         assertEquals(165050L, textToPaise("1650.5"))
         assertEquals(165005L, textToPaise("1650.05"))

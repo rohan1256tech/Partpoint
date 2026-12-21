@@ -52,8 +52,8 @@ export function LoginPage() {
         <Stack pos="absolute" inset={0} p={48} justify="space-between">
           <Wordmark onDark size={40} />
           <div>
-            <Text c="#FFC51A" fw={700} size="sm" style={{ letterSpacing: '0.12em' }}>
-              PARTS. PRICE. FAST DELIVERY.
+            <Text c="#FF9A1A" fw={700} size="sm" style={{ letterSpacing: '0.12em' }}>
+              FAST PARTS. FAST DELIVERY.
             </Text>
             <Title order={1} c="white" mt="xs" fz={40} lh={1.15}>
               Run the whole network
@@ -61,7 +61,7 @@ export function LoginPage() {
               from one place.
             </Title>
             <Text c="gray.4" mt="md" maw={440}>
-              Approve businesses, keep the catalog sharp, send every order to the right wholesaler and get it delivered.
+              Approve shops and products, follow every order from the shop to the door, and step in when one gets stuck.
             </Text>
           </div>
         </Stack>
@@ -74,7 +74,7 @@ export function LoginPage() {
         <Stack gap="xs" mb="lg">
           <Title order={2}>{challenge ? 'Two-step verification' : 'Welcome back'}</Title>
           <Text c="dimmed" size="sm">
-            {challenge ? 'Enter the 6-digit code from your authenticator app.' : 'Sign in to the Sakshay Connect admin console.'}
+            {challenge ? 'Enter the 6-digit code from your authenticator app.' : 'Sign in to the Rabzo admin console.'}
           </Text>
         </Stack>
 

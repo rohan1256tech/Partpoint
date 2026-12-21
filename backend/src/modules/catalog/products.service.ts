@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, max, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, max, ne, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -8,30 +8,32 @@ import {
   productImages,
   products,
   productVariants,
-  supplierOffers,
   users,
+  variantChanges,
   wholesalerProfiles,
 } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 import { decodeCursor, paginate } from '../../lib/cursor.js';
-import { badRequest, notFound } from '../../lib/errors.js';
+import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { escapeLike } from '../../lib/like.js';
 import type { PresignedUpload, Storage } from '../../lib/storage.js';
+import type { NotificationService } from '../notifications/notifications.service.js';
 import type {
   adminProductsQuery,
   browseQuery,
-  offerBody,
+  myProductsQuery,
+  ownerVariantUpdate,
   productCreate,
   productUpdate,
-  supplierCatalogQuery,
   VariantInput,
   variantUpdate,
 } from './catalog.schemas.js';
 import { pricingProblems, type Slab } from './pricing.js';
-import { availableStock, publicProductFilters } from './visibility.js';
+import { publicProductFilters } from './visibility.js';
 
 type ProductRow = typeof products.$inferSelect;
 type ProductStatus = ProductRow['status'];
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export const MAX_IMAGES_PER_PRODUCT = 8;
 export const MAX_IMAGE_BYTES = 1024 * 1024;
@@ -44,31 +46,36 @@ export interface ProductSummary {
   categoryName: string;
   minPricePaise: number | null;
   mrpPaise: number | null;
-  /** Units buyers can order now, across all suppliers. */
+  /** The wholesaler's shop it is sold in. Null only for old catalog items without a shop. */
+  shop: { id: string; name: string; city: string } | null;
+  /** Pieces that can be ordered now. */
   totalStock: number;
   thumbnailUrl: string | null;
   ratingAvg: number;
   ratingCount: number;
   status: ProductStatus;
   statusReason: string | null;
-  /** Admin: how many wholesalers stock it. Supplier: null. */
-  supplierCount: number | null;
-  /** Supplier only: units of it the signed-in wholesaler has listed. */
-  myStockQty: number | null;
+  /** Admin and the shop itself: stock or price changes waiting for the admin. */
+  pendingChanges: number;
   createdAt: string;
 }
 
-export interface OfferView {
-  wholesalerId: string;
-  businessName: string;
-  city: string;
-  state: string;
-  supplyPricePaise: number;
-  stockQty: number;
-  isActive: boolean;
-  /** Wholesaler account can trade (approved, not deleted). */
-  usable: boolean;
-  updatedAt: string;
+/** Something a wholesaler asked to change on a published variant. */
+export interface ChangeView {
+  id: string;
+  addStock: number;
+  newPricePaise: number | null;
+  newMrpPaise: number | null;
+  createdAt: string;
+}
+
+export interface ChangeRequest extends ChangeView {
+  status: string;
+  reason: string | null;
+  decidedAt: string | null;
+  product: { id: string; name: string; thumbnailUrl: string | null };
+  variant: { id: string; name: string; stockQty: number; pricePaise: number; mrpPaise: number };
+  shop: { id: string; name: string };
 }
 
 export interface VariantView {
@@ -76,17 +83,14 @@ export interface VariantView {
   name: string;
   sku: string | null;
   mrpPaise: number;
-  /** Partpoint's selling price. Left out for wholesalers, who see only their own supply price. */
-  pricePaise?: number;
-  /** Units buyers can order now. */
+  pricePaise: number;
+  /** Pieces that can be ordered now. */
   stockQty: number;
   minOrderQty: number;
   isActive: boolean;
   slabs: Slab[];
-  /** Admin only: every wholesaler's offer for this variant. */
-  offers: OfferView[] | null;
-  /** Supplier only: the signed-in wholesaler's own offer. */
-  myOffer: { supplyPricePaise: number; stockQty: number; isActive: boolean } | null;
+  /** Admin and the shop itself: what is waiting for approval. */
+  pendingChange: ChangeView | null;
 }
 
 export interface ProductDetail {
@@ -100,6 +104,7 @@ export interface ProductDetail {
   statusReason: string | null;
   ratingAvg: number;
   ratingCount: number;
+  shop: { id: string; name: string; city: string; state: string } | null;
   category: { id: string; name: string };
   brand: { id: string; name: string } | null;
   images: { id: string; url: string; sortOrder: number }[];
@@ -108,9 +113,26 @@ export interface ProductDetail {
   updatedAt: string;
 }
 
-type Viewer = { kind: 'public' } | { kind: 'admin' } | { kind: 'supplier'; wholesalerId: string };
-const PUBLIC: Viewer = { kind: 'public' };
-const ADMIN: Viewer = { kind: 'admin' };
+/** An edited, unpublished product goes (back) to the admin's approval list. */
+const RESUBMIT = { status: 'pending', statusReason: null } as const;
+
+const OUT_OF_STOCK = sql`NOT EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active AND sv.stock_qty > 0)`;
+const LOW_STOCK = sql`EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active AND sv.stock_qty <= 5)`;
+
+function changeView(c: typeof variantChanges.$inferSelect): ChangeView {
+  return {
+    id: c.id,
+    addStock: c.addStock,
+    newPricePaise: c.newPricePaise,
+    newMrpPaise: c.newMrpPaise,
+    createdAt: c.createdAt.toISOString(),
+  };
+}
+
+type Viewer = 'public' | 'admin' | 'owner';
+const PUBLIC: Viewer = 'public';
+const ADMIN: Viewer = 'admin';
+const OWNER: Viewer = 'owner';
 
 function assertPricing(v: Parameters<typeof pricingProblems>[0]): void {
   const problems = pricingProblems(v);
@@ -120,25 +142,40 @@ function assertPricing(v: Parameters<typeof pricingProblems>[0]): void {
 }
 
 /**
- * Partpoint's catalog. The admin creates and prices products; wholesalers attach offers
- * (their stock and the price Partpoint pays them) to the variants they can supply.
+ * Products in wholesalers' shops. A wholesaler adds them, the admin checks and publishes them (and
+ * may edit anything). Once published, lower stock applies at once; more stock or a new price waits
+ * for the admin.
  */
 export class ProductsService {
   constructor(
     private readonly db: Database,
     private readonly storage: Storage,
+    private readonly notifications: NotificationService,
   ) {}
 
   // ================================================================ admin: catalog
 
   async create(adminId: string, input: z.infer<typeof productCreate>, ip: string): Promise<ProductDetail> {
+    if (input.wholesalerId) await this.assertShop(input.wholesalerId);
+    const id = await this.insertProduct(adminId, input.wholesalerId ?? null, 'draft', input, ip);
+    return this.getAny(id);
+  }
+
+  private async insertProduct(
+    actorId: string,
+    wholesalerId: string | null,
+    status: 'draft' | 'pending',
+    input: z.infer<typeof productCreate>,
+    ip: string,
+  ): Promise<string> {
     await this.assertTaxonomy(input.categoryId, input.brandId ?? null);
     input.variants.forEach((v) => assertPricing(v));
 
-    const productId = await this.db.transaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       const [p] = await tx
         .insert(products)
         .values({
+          wholesalerId,
           categoryId: input.categoryId,
           brandId: input.brandId ?? null,
           name: input.name,
@@ -146,19 +183,23 @@ export class ProductsService {
           partNumber: input.partNumber ?? null,
           hsnCode: input.hsnCode ?? null,
           gstRateBps: input.gstRateBps,
-          status: 'draft',
+          status,
         })
         .returning({ id: products.id });
       const id = (p as { id: string }).id;
       for (const v of input.variants) await this.insertVariant(tx, id, v);
-      await audit(tx, { actorId: adminId, action: 'product.create', entity: 'product', entityId: id, data: { name: input.name }, ip });
+      await audit(tx, { actorId, action: 'product.create', entity: 'product', entityId: id, data: { name: input.name }, ip });
       return id;
     });
-    return this.getAny(productId);
   }
 
   async update(adminId: string, productId: string, input: z.infer<typeof productUpdate>, ip: string): Promise<ProductDetail> {
     const current = await this.row(productId);
+    if (input.wholesalerId && input.wholesalerId !== current.wholesalerId) {
+      // Orders, stock and invoices all belong to the shop it was sold from.
+      if (current.wholesalerId) throw conflict('SHOP_FIXED', 'A product cannot move to another shop. Add it there as a new product');
+      await this.assertShop(input.wholesalerId);
+    }
     if (input.categoryId || input.brandId) {
       await this.assertTaxonomy(input.categoryId ?? current.categoryId, input.brandId ?? null);
     }
@@ -178,6 +219,7 @@ export class ProductsService {
   ): Promise<ProductDetail> {
     const p = await this.row(productId);
     if (to === 'active') {
+      if (!p.wholesalerId) throw badRequest('NO_SHOP', 'Choose the wholesaler whose shop this product belongs to first');
       const [active] = await this.db
         .select({ n: count() })
         .from(productVariants)
@@ -198,17 +240,42 @@ export class ProductsService {
         ip,
       });
     });
+    if (to === 'active' && p.status !== 'active' && p.wholesalerId) {
+      this.notifications.notifyUsers([p.wholesalerId], {
+        title: 'Product approved',
+        body: `${p.name} is now in your shop`,
+        data: { type: 'product', productId },
+      });
+    }
+    return this.getAny(productId);
+  }
+
+  /** Refuses a product a wholesaler added. They see the reason, fix it, and it comes back for approval. */
+  async reject(adminId: string, productId: string, reason: string, ip: string): Promise<ProductDetail> {
+    const p = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(products)
+        .set({ status: 'blocked', statusReason: reason })
+        .where(and(eq(products.id, productId), eq(products.status, 'pending')))
+        .returning();
+      if (!row) throw conflict('NOT_PENDING', 'This product is not waiting for approval');
+      await audit(tx, { actorId: adminId, action: 'product.reject', entity: 'product', entityId: productId, data: { reason }, ip });
+      return row;
+    });
+    if (p.wholesalerId) {
+      this.notifications.notifyUsers([p.wholesalerId], {
+        title: 'Product needs a change',
+        body: `${p.name}: ${reason}`,
+        data: { type: 'product', productId },
+      });
+    }
     return this.getAny(productId);
   }
 
   async addVariant(productId: string, input: VariantInput): Promise<ProductDetail> {
     await this.row(productId);
     assertPricing(input);
-    const [existing] = await this.db
-      .select({ n: count() })
-      .from(productVariants)
-      .where(eq(productVariants.productId, productId));
-    if ((existing?.n ?? 0) >= 20) throw badRequest('TOO_MANY_VARIANTS', 'A product can have at most 20 variants');
+    await this.assertVariantRoom(this.db, productId);
     await this.db.transaction((tx) => this.insertVariant(tx, productId, input));
     return this.getAny(productId);
   }
@@ -283,18 +350,88 @@ export class ProductsService {
     return this.getAny(productId);
   }
 
+  // ================================================================ admin: stock and price requests
+
+  async listChanges(status: 'pending' | 'done', wholesalerId?: string): Promise<ChangeRequest[]> {
+    const rows = await this.db
+      .select({
+        c: variantChanges,
+        v: productVariants,
+        p: { id: products.id, name: products.name },
+        shop: wholesalerProfiles.businessName,
+        thumb: sql<string | null>`(SELECT i.object_key FROM product_images i WHERE i.product_id = ${products.id}
+          ORDER BY i.sort_order, i.created_at LIMIT 1)`,
+      })
+      .from(variantChanges)
+      .innerJoin(productVariants, eq(productVariants.id, variantChanges.variantId))
+      .innerJoin(products, eq(products.id, productVariants.productId))
+      .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, variantChanges.wholesalerId))
+      .where(
+        and(
+          status === 'pending' ? eq(variantChanges.status, 'pending') : inArray(variantChanges.status, ['approved', 'rejected']),
+          wholesalerId ? eq(variantChanges.wholesalerId, wholesalerId) : undefined,
+        ),
+      )
+      .orderBy(status === 'pending' ? asc(variantChanges.createdAt) : desc(variantChanges.decidedAt))
+      .limit(200);
+    return rows.map((r) => ({
+      ...changeView(r.c),
+      status: r.c.status,
+      reason: r.c.reason,
+      decidedAt: r.c.decidedAt?.toISOString() ?? null,
+      product: { ...r.p, thumbnailUrl: r.thumb ? this.storage.publicUrl(r.thumb) : null },
+      variant: { id: r.v.id, name: r.v.name, stockQty: r.v.stockQty, pricePaise: r.v.pricePaise, mrpPaise: r.v.mrpPaise },
+      shop: { id: r.c.wholesalerId, name: r.shop },
+    }));
+  }
+
+  /** Approves (applying it at once) or refuses a request. The row locks stop it being applied twice. */
+  async decideChange(adminId: string, changeId: string, approve: boolean, reason: string | null, ip: string): Promise<{ ok: true }> {
+    const [target] = await this.db.select({ variantId: variantChanges.variantId }).from(variantChanges).where(eq(variantChanges.id, changeId));
+    if (!target) throw notFound('CHANGE_NOT_FOUND', 'Request not found');
+    const told = await this.db.transaction(async (tx) => {
+      // Same order of locks as the wholesaler's own update: variant first, then the request.
+      const [v] = await tx.select().from(productVariants).where(eq(productVariants.id, target.variantId)).for('update');
+      const [c] = await tx.select().from(variantChanges).where(eq(variantChanges.id, changeId)).for('update');
+      if (!v || c?.status !== 'pending') throw conflict('CHANGE_NOT_WAITING', 'This request is no longer waiting. Refresh the page');
+      if (approve) {
+        const mrpPaise = c.newMrpPaise ?? v.mrpPaise;
+        const pricePaise = c.newPricePaise ?? v.pricePaise;
+        assertPricing({ mrpPaise, pricePaise, minOrderQty: v.minOrderQty, slabs: await this.slabsOf(tx, v.id) });
+        await tx
+          .update(productVariants)
+          .set({ stockQty: v.stockQty + c.addStock, mrpPaise, pricePaise })
+          .where(eq(productVariants.id, v.id));
+      }
+      await tx
+        .update(variantChanges)
+        .set({ status: approve ? 'approved' : 'rejected', reason, decidedBy: adminId, decidedAt: new Date() })
+        .where(eq(variantChanges.id, changeId));
+      await audit(tx, {
+        actorId: adminId,
+        action: approve ? 'stock.approve' : 'stock.reject',
+        entity: 'product_variant',
+        entityId: v.id,
+        data: { addStock: c.addStock, newPricePaise: c.newPricePaise, newMrpPaise: c.newMrpPaise, ...(reason ? { reason } : {}) },
+        ip,
+      });
+      const [p] = await tx.select({ name: products.name }).from(products).where(eq(products.id, v.productId));
+      return { wholesalerId: c.wholesalerId, productId: v.productId, name: `${p?.name ?? ''} (${v.name})` };
+    });
+    this.notifications.notifyUsers([told.wholesalerId], {
+      title: approve ? 'Update approved' : 'Update not approved',
+      body: approve ? `${told.name} is updated in your shop` : `${told.name}: ${reason ?? ''}`,
+      data: { type: 'product', productId: told.productId },
+    });
+    return { ok: true };
+  }
+
   listAll(q: z.infer<typeof adminProductsQuery>) {
     return this.list(ADMIN, q, [
       q.status ? sql`p.status = ${q.status}` : undefined,
       q.categoryId ? sql`(p.category_id = ${q.categoryId} OR c.parent_id = ${q.categoryId})` : undefined,
-      q.wholesalerId
-        ? sql`EXISTS (SELECT 1 FROM supplier_offers so JOIN product_variants sv ON sv.id = so.variant_id
-                      WHERE sv.product_id = p.id AND so.wholesaler_id = ${q.wholesalerId})`
-        : undefined,
-      q.stock === 'out'
-        ? sql`NOT EXISTS (SELECT 1 FROM product_variants sv WHERE sv.product_id = p.id AND sv.is_active
-                          AND ${availableStock(sql`sv.id`)} > 0)`
-        : undefined,
+      q.wholesalerId ? sql`p.wholesaler_id = ${q.wholesalerId}` : undefined,
+      q.stock === 'out' ? OUT_OF_STOCK : undefined,
     ]);
   }
 
@@ -302,39 +439,138 @@ export class ProductsService {
     return this.detail(await this.row(productId), ADMIN);
   }
 
-  // ================================================================ wholesalers: what they supply
+  // ================================================================ wholesalers: their own shop
 
-  /** Published catalog products, for a wholesaler choosing what to stock. */
-  supplierCatalog(wholesalerId: string, q: z.infer<typeof supplierCatalogQuery>) {
-    return this.list({ kind: 'supplier', wholesalerId }, q, [
-      sql`p.status = 'active'`,
-      q.categoryId ? sql`(p.category_id = ${q.categoryId} OR c.parent_id = ${q.categoryId})` : undefined,
-      q.mine
-        ? sql`EXISTS (SELECT 1 FROM supplier_offers so JOIN product_variants sv ON sv.id = so.variant_id
-                      WHERE sv.product_id = p.id AND so.wholesaler_id = ${wholesalerId})`
-        : undefined,
+  listMine(wholesalerId: string, q: z.infer<typeof myProductsQuery>) {
+    return this.list(OWNER, q, [
+      sql`p.wholesaler_id = ${wholesalerId}`,
+      q.status ? sql`p.status = ${q.status}` : undefined,
+      q.stock === 'out' ? OUT_OF_STOCK : undefined,
+      q.stock === 'low' ? LOW_STOCK : undefined,
     ]);
   }
 
-  async supplierProduct(wholesalerId: string, productId: string): Promise<ProductDetail> {
-    const p = await this.row(productId);
-    if (p.status !== 'active') throw notFound('PRODUCT_NOT_FOUND', 'Product not found');
-    return this.detail(p, { kind: 'supplier', wholesalerId });
+  async getMine(wholesalerId: string, productId: string): Promise<ProductDetail> {
+    return this.detail(await this.ownRow(this.db, wholesalerId, productId), OWNER);
   }
 
-  /** Creates or updates the wholesaler's offer for one variant. */
-  async setOffer(wholesalerId: string, variantId: string, input: z.infer<typeof offerBody>): Promise<ProductDetail> {
-    const [row] = await this.db
-      .select({ productId: productVariants.productId, status: products.status })
-      .from(productVariants)
-      .innerJoin(products, eq(products.id, productVariants.productId))
-      .where(eq(productVariants.id, variantId));
-    if (!row || row.status !== 'active') throw notFound('VARIANT_NOT_FOUND', 'Variant not found');
-    await this.db
-      .insert(supplierOffers)
-      .values({ wholesalerId, variantId, ...input })
-      .onConflictDoUpdate({ target: [supplierOffers.wholesalerId, supplierOffers.variantId], set: input });
-    return this.supplierProduct(wholesalerId, row.productId);
+  async createMine(wholesalerId: string, input: z.infer<typeof productCreate>, ip: string): Promise<ProductDetail> {
+    const id = await this.insertProduct(wholesalerId, wholesalerId, 'pending', input, ip);
+    return this.getMine(wholesalerId, id);
+  }
+
+  /** Details can be edited until the admin publishes the product; afterwards only the admin changes them. */
+  async updateMine(wholesalerId: string, productId: string, input: z.infer<typeof productUpdate>, ip: string): Promise<ProductDetail> {
+    const { wholesalerId: _shop, ...fields } = input;
+    await this.db.transaction(async (tx) => {
+      const p = await this.editableRow(tx, wholesalerId, productId);
+      if (fields.categoryId || fields.brandId) {
+        await this.assertTaxonomy(fields.categoryId ?? p.categoryId, fields.brandId ?? null);
+      }
+      await tx.update(products).set({ ...fields, ...RESUBMIT }).where(eq(products.id, productId));
+      await audit(tx, { actorId: wholesalerId, action: 'product.update', entity: 'product', entityId: productId, data: fields, ip });
+    });
+    return this.getMine(wholesalerId, productId);
+  }
+
+  async addMyVariant(wholesalerId: string, productId: string, input: VariantInput): Promise<ProductDetail> {
+    assertPricing(input);
+    await this.db.transaction(async (tx) => {
+      await this.editableRow(tx, wholesalerId, productId);
+      await this.assertVariantRoom(tx, productId);
+      await this.insertVariant(tx, productId, input);
+      await tx.update(products).set(RESUBMIT).where(eq(products.id, productId));
+    });
+    return this.getMine(wholesalerId, productId);
+  }
+
+  /**
+   * Stock and price of one variant. Before publishing, everything applies directly. On a published
+   * product, less stock and hiding or showing it apply at once (so nothing is oversold), while more
+   * stock or another price becomes a request to the admin. Asking again replaces the waiting request.
+   */
+  async updateMyVariant(
+    wholesalerId: string,
+    variantId: string,
+    input: z.infer<typeof ownerVariantUpdate>,
+    ip: string,
+  ): Promise<ProductDetail> {
+    const [found] = await this.db.select({ productId: productVariants.productId }).from(productVariants).where(eq(productVariants.id, variantId));
+    if (!found) throw notFound('VARIANT_NOT_FOUND', 'Variant not found');
+    await this.db.transaction(async (tx) => {
+      const p = await this.ownRow(tx, wholesalerId, found.productId, true);
+      const [v] = await tx.select().from(productVariants).where(eq(productVariants.id, variantId)).for('update');
+      if (!v) throw notFound('VARIANT_NOT_FOUND', 'Variant not found');
+      assertPricing({
+        mrpPaise: input.mrpPaise ?? v.mrpPaise,
+        pricePaise: input.pricePaise ?? v.pricePaise,
+        minOrderQty: input.minOrderQty ?? v.minOrderQty,
+        slabs: await this.slabsOf(tx, variantId),
+      });
+
+      if (p.status !== 'active') {
+        await tx.update(productVariants).set(input).where(eq(productVariants.id, variantId));
+        await tx.update(products).set(RESUBMIT).where(eq(products.id, p.id));
+        return;
+      }
+      if (input.name !== undefined || input.minOrderQty !== undefined || input.sku !== undefined) {
+        throw conflict('ASK_ADMIN', 'This product is published. Ask the admin to change its details');
+      }
+      const lower = input.stockQty !== undefined && input.stockQty < v.stockQty;
+      if (lower || input.isActive !== undefined) {
+        await tx
+          .update(productVariants)
+          .set({ ...(lower ? { stockQty: input.stockQty } : {}), ...(input.isActive !== undefined ? { isActive: input.isActive } : {}) })
+          .where(eq(productVariants.id, variantId));
+      }
+
+      const [waiting] = await tx
+        .select()
+        .from(variantChanges)
+        .where(and(eq(variantChanges.variantId, variantId), eq(variantChanges.status, 'pending')))
+        .for('update');
+      // Left out = keep what was already asked for; the same as now = no longer ask for it.
+      const ask = (wanted: number | undefined, now: number, waitingFor: number | null) =>
+        wanted === undefined ? waitingFor : wanted === now ? null : wanted;
+      const next = {
+        addStock: input.stockQty === undefined ? (waiting?.addStock ?? 0) : Math.max(0, input.stockQty - v.stockQty),
+        newPricePaise: ask(input.pricePaise, v.pricePaise, waiting?.newPricePaise ?? null),
+        newMrpPaise: ask(input.mrpPaise, v.mrpPaise, waiting?.newMrpPaise ?? null),
+      };
+      const asks = next.addStock > 0 || next.newPricePaise !== null || next.newMrpPaise !== null;
+      // A changed request is a new one, so the admin can only approve exactly what is on the screen.
+      if (waiting) {
+        await tx.update(variantChanges).set({ status: 'withdrawn', decidedAt: new Date() }).where(eq(variantChanges.id, waiting.id));
+      }
+      if (asks) await tx.insert(variantChanges).values({ variantId, wholesalerId, ...next });
+      await audit(tx, {
+        actorId: wholesalerId,
+        action: 'stock.update',
+        entity: 'product_variant',
+        entityId: variantId,
+        data: { ...input, stockBefore: v.stockQty },
+        ip,
+      });
+    });
+    return this.getMine(wholesalerId, found.productId);
+  }
+
+  /** Photos of the wholesaler's own product, until it is published. */
+  async myImageUploadUrl(wholesalerId: string, productId: string, sizeBytes: number) {
+    await this.editableRow(this.db, wholesalerId, productId);
+    return this.imageUploadUrl(productId, sizeBytes);
+  }
+
+  async attachMyImage(wholesalerId: string, productId: string, objectKey: string): Promise<ProductDetail> {
+    await this.editableRow(this.db, wholesalerId, productId);
+    await this.attachImage(productId, objectKey);
+    return this.getMine(wholesalerId, productId);
+  }
+
+  async removeMyImage(wholesalerId: string, productId: string, imageId: string): Promise<ProductDetail> {
+    await this.editableRow(this.db, wholesalerId, productId);
+    await this.removeImage(productId, imageId);
+    return this.getMine(wholesalerId, productId);
   }
 
   // ================================================================ buyers
@@ -344,6 +580,7 @@ export class ProductsService {
       ...publicProductFilters(),
       q.categoryId ? sql`(p.category_id = ${q.categoryId} OR c.parent_id = ${q.categoryId})` : undefined,
       q.brandId ? sql`p.brand_id = ${q.brandId}` : undefined,
+      q.shopId ? sql`p.wholesaler_id = ${q.shopId}` : undefined,
     ]);
   }
 
@@ -381,14 +618,14 @@ export class ProductsService {
     const filters = extra.filter((f): f is SQL => f !== undefined);
     if (q.q) {
       const pattern = `%${escapeLike(q.q)}%`;
-      filters.push(sql`(p.name ILIKE ${pattern} OR p.part_number ILIKE ${pattern} OR b.name ILIKE ${pattern})`);
+      filters.push(sql`(p.name ILIKE ${pattern} OR p.part_number ILIKE ${pattern} OR b.name ILIKE ${pattern}
+        OR c.name ILIKE ${pattern} OR w.business_name ILIKE ${pattern})`);
     }
     if (q.cursor) {
       const c = decodeCursor(q.cursor);
       filters.push(sql`(p.created_at, p.id) < (${c.createdAt.toISOString()}::timestamptz, ${c.id}::uuid)`);
     }
     const where = filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``;
-    const supplierId = viewer.kind === 'supplier' ? viewer.wholesalerId : null;
 
     const { rows } = await this.db.execute<{
       id: string;
@@ -404,30 +641,26 @@ export class ProductsService {
       min_price_paise: string | null;
       mrp_paise: string | null;
       total_stock: string;
-      supplier_count: string;
-      my_stock: string | null;
+      pending_changes: number;
+      shop_id: string | null;
+      shop_name: string | null;
+      shop_city: string | null;
       thumb_key: string | null;
     }>(sql`
       SELECT p.id, p.name, p.part_number, p.status, p.status_reason, p.rating_avg, p.rating_count, p.created_at,
              b.name AS brand_name, c.name AS category_name,
              pv.price_paise AS min_price_paise, pv.mrp_paise,
-             (SELECT COALESCE(SUM(${availableStock(sql`v.id`)}), 0) FROM product_variants v
+             (SELECT COALESCE(SUM(v.stock_qty), 0) FROM product_variants v
                WHERE v.product_id = p.id AND v.is_active) AS total_stock,
-             (SELECT count(DISTINCT so.wholesaler_id) FROM supplier_offers so
-               JOIN product_variants v ON v.id = so.variant_id
-               WHERE v.product_id = p.id AND so.is_active AND so.stock_qty > 0) AS supplier_count,
-             ${
-               supplierId
-                 ? sql`(SELECT COALESCE(SUM(so.stock_qty), 0) FROM supplier_offers so
-                        JOIN product_variants v ON v.id = so.variant_id
-                        WHERE v.product_id = p.id AND so.wholesaler_id = ${supplierId} AND so.is_active)`
-                 : sql`NULL`
-             } AS my_stock,
+             (SELECT count(*)::int FROM variant_changes vc JOIN product_variants v ON v.id = vc.variant_id
+               WHERE v.product_id = p.id AND vc.status = 'pending') AS pending_changes,
+             w.user_id AS shop_id, w.business_name AS shop_name, w.city AS shop_city,
              (SELECT i.object_key FROM product_images i
                WHERE i.product_id = p.id ORDER BY i.sort_order, i.created_at LIMIT 1) AS thumb_key
       FROM products p
       JOIN categories c ON c.id = p.category_id
       LEFT JOIN brands b ON b.id = p.brand_id
+      LEFT JOIN wholesaler_profiles w ON w.user_id = p.wholesaler_id
       LEFT JOIN LATERAL (
         SELECT v.price_paise, v.mrp_paise FROM product_variants v
         WHERE v.product_id = p.id AND v.is_active ORDER BY v.price_paise LIMIT 1
@@ -445,16 +678,16 @@ export class ProductsService {
         partNumber: r.part_number,
         brandName: r.brand_name,
         categoryName: r.category_name,
-        minPricePaise: r.min_price_paise === null || viewer.kind === 'supplier' ? null : Number(r.min_price_paise),
+        minPricePaise: r.min_price_paise === null ? null : Number(r.min_price_paise),
         mrpPaise: r.mrp_paise === null ? null : Number(r.mrp_paise),
+        shop: r.shop_id ? { id: r.shop_id, name: r.shop_name ?? '', city: r.shop_city ?? '' } : null,
         totalStock: Number(r.total_stock),
         thumbnailUrl: r.thumb_key ? this.storage.publicUrl(r.thumb_key) : null,
         ratingAvg: Number(r.rating_avg),
         ratingCount: Number(r.rating_count),
         status: r.status,
-        statusReason: viewer.kind === 'admin' ? r.status_reason : null,
-        supplierCount: viewer.kind === 'admin' ? Number(r.supplier_count) : null,
-        myStockQty: r.my_stock === null ? null : Number(r.my_stock),
+        statusReason: viewer === 'public' ? null : r.status_reason,
+        pendingChanges: viewer === 'public' ? 0 : r.pending_changes,
         createdAt: new Date(r.created_at).toISOString(),
       } satisfies ProductSummary,
     }));
@@ -463,12 +696,12 @@ export class ProductsService {
   }
 
   private async detail(p: ProductRow, viewer: Viewer): Promise<ProductDetail> {
-    const [variants, images, [category], brand] = await Promise.all([
+    const [variants, images, [category], brand, [shop]] = await Promise.all([
       this.db
-        .select({ v: productVariants, stock: sql<string>`${availableStock(sql`${productVariants.id}`)}` })
+        .select()
         .from(productVariants)
         .where(
-          viewer.kind === 'admin'
+          viewer !== 'public'
             ? eq(productVariants.productId, p.id)
             : and(eq(productVariants.productId, p.id), eq(productVariants.isActive, true)),
         )
@@ -482,32 +715,29 @@ export class ProductsService {
       p.brandId
         ? this.db.select({ id: brands.id, name: brands.name }).from(brands).where(eq(brands.id, p.brandId))
         : Promise.resolve([]),
+      p.wholesalerId
+        ? this.db
+            .select({
+              id: wholesalerProfiles.userId,
+              name: wholesalerProfiles.businessName,
+              city: wholesalerProfiles.city,
+              state: wholesalerProfiles.state,
+            })
+            .from(wholesalerProfiles)
+            .where(eq(wholesalerProfiles.userId, p.wholesalerId))
+        : Promise.resolve([]),
     ]);
-    const variantIds = variants.map((r) => r.v.id);
+    const variantIds = variants.map((v) => v.id);
 
-    const [slabs, offers] = await Promise.all([
+    const [slabs, waiting] = await Promise.all([
       variantIds.length
         ? this.db.select().from(priceSlabs).where(inArray(priceSlabs.variantId, variantIds)).orderBy(asc(priceSlabs.minQty))
         : Promise.resolve([]),
-      variantIds.length && viewer.kind !== 'public'
+      variantIds.length && viewer !== 'public'
         ? this.db
-            .select({
-              offer: supplierOffers,
-              businessName: wholesalerProfiles.businessName,
-              city: wholesalerProfiles.city,
-              state: wholesalerProfiles.state,
-              usable: sql<boolean>`(${users.status} = 'approved' AND ${users.deletedAt} IS NULL)`,
-            })
-            .from(supplierOffers)
-            .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, supplierOffers.wholesalerId))
-            .innerJoin(users, eq(users.id, supplierOffers.wholesalerId))
-            .where(
-              and(
-                inArray(supplierOffers.variantId, variantIds),
-                viewer.kind === 'supplier' ? eq(supplierOffers.wholesalerId, viewer.wholesalerId) : undefined,
-              ),
-            )
-            .orderBy(asc(supplierOffers.supplyPricePaise))
+            .select()
+            .from(variantChanges)
+            .where(and(inArray(variantChanges.variantId, variantIds), eq(variantChanges.status, 'pending')))
         : Promise.resolve([]),
     ]);
 
@@ -519,45 +749,26 @@ export class ProductsService {
       hsnCode: p.hsnCode,
       gstRateBps: p.gstRateBps,
       status: p.status,
-      statusReason: viewer.kind === 'admin' ? p.statusReason : null,
+      statusReason: viewer === 'public' ? null : p.statusReason,
+      shop: shop ?? null,
       ratingAvg: p.ratingAvg,
       ratingCount: p.ratingCount,
       category: category ?? { id: p.categoryId, name: '' },
       brand: brand[0] ?? null,
       images: images.map((i) => ({ id: i.id, url: this.storage.publicUrl(i.objectKey), sortOrder: i.sortOrder })),
-      variants: variants.map(({ v, stock }) => {
-        const mine = offers.filter((o) => o.offer.variantId === v.id);
+      variants: variants.map((v) => {
+        const change = waiting.find((c) => c.variantId === v.id);
         return {
           id: v.id,
           name: v.name,
           sku: v.sku,
           mrpPaise: v.mrpPaise,
-          ...(viewer.kind === 'supplier' ? {} : { pricePaise: v.pricePaise }),
-          stockQty: Number(stock),
+          pricePaise: v.pricePaise,
+          stockQty: v.stockQty,
           minOrderQty: v.minOrderQty,
           isActive: v.isActive,
-          slabs:
-            viewer.kind === 'supplier'
-              ? []
-              : slabs.filter((s) => s.variantId === v.id).map((s) => ({ minQty: s.minQty, pricePaise: s.pricePaise })),
-          offers:
-            viewer.kind === 'admin'
-              ? mine.map((o) => ({
-                  wholesalerId: o.offer.wholesalerId,
-                  businessName: o.businessName,
-                  city: o.city,
-                  state: o.state,
-                  supplyPricePaise: o.offer.supplyPricePaise,
-                  stockQty: o.offer.stockQty,
-                  isActive: o.offer.isActive,
-                  usable: o.usable,
-                  updatedAt: o.offer.updatedAt.toISOString(),
-                }))
-              : null,
-          myOffer:
-            viewer.kind === 'supplier' && mine[0]
-              ? { supplyPricePaise: mine[0].offer.supplyPricePaise, stockQty: mine[0].offer.stockQty, isActive: mine[0].offer.isActive }
-              : null,
+          slabs: slabs.filter((s) => s.variantId === v.id).map((s) => ({ minQty: s.minQty, pricePaise: s.pricePaise })),
+          pendingChange: change ? changeView(change) : null,
         };
       }),
       createdAt: p.createdAt.toISOString(),
@@ -569,6 +780,40 @@ export class ProductsService {
     const [p] = await this.db.select().from(products).where(eq(products.id, productId));
     if (!p) throw notFound('PRODUCT_NOT_FOUND', 'Product not found');
     return p;
+  }
+
+  /** The wholesaler's own product; anyone else's looks missing. */
+  private async ownRow(db: Database | Tx, wholesalerId: string, productId: string, lock = false): Promise<ProductRow> {
+    const q = db.select().from(products).where(and(eq(products.id, productId), eq(products.wholesalerId, wholesalerId)));
+    const [p] = lock ? await q.for('update') : await q;
+    if (!p) throw notFound('PRODUCT_NOT_FOUND', 'Product not found');
+    return p;
+  }
+
+  private async editableRow(db: Database | Tx, wholesalerId: string, productId: string): Promise<ProductRow> {
+    const p = await this.ownRow(db, wholesalerId, productId, true);
+    if (p.status === 'active') throw conflict('ASK_ADMIN', 'This product is published. Ask the admin to change its details');
+    return p;
+  }
+
+  private slabsOf(db: Database | Tx, variantId: string): Promise<Slab[]> {
+    return db
+      .select({ minQty: priceSlabs.minQty, pricePaise: priceSlabs.pricePaise })
+      .from(priceSlabs)
+      .where(eq(priceSlabs.variantId, variantId));
+  }
+
+  private async assertShop(wholesalerId: string): Promise<void> {
+    const [u] = await this.db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, wholesalerId), eq(users.role, 'wholesaler'), ne(users.status, 'blocked'), sql`${users.deletedAt} IS NULL`));
+    if (!u) throw badRequest('INVALID_WHOLESALER', 'Choose a wholesaler');
+  }
+
+  private async assertVariantRoom(db: Database | Tx, productId: string): Promise<void> {
+    const [existing] = await db.select({ n: count() }).from(productVariants).where(eq(productVariants.productId, productId));
+    if ((existing?.n ?? 0) >= 20) throw badRequest('TOO_MANY_VARIANTS', 'A product can have at most 20 variants');
   }
 
   private async assertTaxonomy(categoryId: string, brandId: string | null): Promise<void> {
@@ -603,6 +848,7 @@ export class ProductsService {
         mrpPaise: v.mrpPaise,
         pricePaise: v.pricePaise,
         minOrderQty: v.minOrderQty,
+        stockQty: v.stockQty,
       })
       .returning({ id: productVariants.id });
     const variantId = (row as { id: string }).id;

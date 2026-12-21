@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { orders, supplierOffers } from '../src/db/schema.js';
-import { api, catalogProduct, createTestApp, forward, resetDb, signIn, supply, type TestContext } from './helpers.js';
+import { orders } from '../src/db/schema.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, type TestContext } from './helpers.js';
 
 let t: TestContext;
 let http: ReturnType<typeof api>;
@@ -43,10 +43,13 @@ beforeEach(async () => {
   retailer = await signIn(t, 'retailer', { name: 'Ravi' });
   const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Batteries' })).json().id;
   variantId = (
-    await catalogProduct(http, admin, { categoryId, name: 'Battery', variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000 }] })
+    await catalogProduct(http, admin, {
+      wholesalerId: linked.id,
+      categoryId,
+      name: 'Battery',
+      variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000, stockQty: 50 }],
+    })
   ).variantId;
-  await supply(http, linked.token, variantId, 80_000, 50);
-  await supply(http, other.token, variantId, 70_000, 50);
   addressId = (
     await http.post('/v1/me/addresses', retailer.token, {
       contactName: 'Ravi',
@@ -75,11 +78,17 @@ describe('ordering with pay later', () => {
   it('keeps normal orders working without an account, and refuses pay later', async () => {
     await addCart(1);
     expect((await place()).json().code).toBe('PAY_LATER_UNAVAILABLE');
-    expect((await http.get('/v1/pay-later/quote', retailer.token)).json()).toMatchObject({ allowed: false });
+    expect((await http.get(`/v1/pay-later/quote?shopId=${linked.id}`, retailer.token)).json()).toMatchObject({ allowed: false });
     const normal = await place({});
     expect(normal.statusCode).toBe(201);
     const detail = (await http.get(`/v1/orders/${normal.json().orders[0].id}`, retailer.token)).json();
     expect(detail).toMatchObject({ paymentMethod: 'normal', payLater: null });
+  });
+
+  it('uses only the pair with the shop being ordered from', async () => {
+    await link(other.id, 900_000);
+    await addCart(1);
+    expect((await place()).json().code).toBe('PAY_LATER_UNAVAILABLE');
   });
 
   it('uses credit from the moment of ordering, and gives it back on cancelling', async () => {
@@ -88,7 +97,7 @@ describe('ordering with pay later', () => {
     expect((await account(linked.id)).usedPaise).toBe(order.totalPaise);
     expect((await http.get('/v1/pay-later', retailer.token)).json()).toMatchObject({
       enabled: true,
-      largestOrderPaise: 500_000 - order.totalPaise,
+      pairs: [{ shop: { id: linked.id }, onDelivery: true, availablePaise: 500_000 - order.totalPaise }],
       totals: { owedPaise: order.totalPaise },
     });
     await t.db.update(orders).set({ status: 'cancelled' }).where(eq(orders.id, order.id));
@@ -107,15 +116,13 @@ describe('ordering with pay later', () => {
     expect(switched.json().code).toBe('ORDER_ALREADY_PLACED');
   });
 
-  it('enforces the limit, the stock, an inactive link and the agreed days', async () => {
+  it('enforces the limit, an inactive link and the agreed days', async () => {
     await link(linked.id, 250_000);
     await addCart(5);
     expect((await place()).json().code).toBe('PAY_LATER_LIMIT');
     await addCart(1);
     expect((await place({ paymentMethod: 'pay_later' })).statusCode).toBe(400);
     expect((await place({ paymentMethod: 'pay_later', payLaterDays: 30 })).json().code).toBe('PAY_LATER_CHANGED');
-    await t.db.update(supplierOffers).set({ stockQty: 0 }).where(eq(supplierOffers.wholesalerId, linked.id));
-    expect((await place()).json().code).toBe('PAY_LATER_ITEMS');
     const { id } = await account(linked.id);
     await http.patch(`/v1/admin/pay-later/accounts/${id}`, admin, { isActive: false });
     expect((await place()).json().code).toBe('PAY_LATER_UNAVAILABLE');
@@ -144,59 +151,15 @@ describe('ordering with pay later', () => {
   });
 });
 
-describe('sending a pay later order', () => {
-  it('goes only to a linked wholesaler, whole, and stock is untouched when refused', async () => {
+describe('changing how an order is settled', () => {
+  it('is possible only until the shop accepts it', async () => {
     await link(linked.id, 500_000);
+    const change = (id: string) => http.post(`/v1/admin/pay-later/bills/${id}/switch-to-normal`, admin, { reason: 'Both agreed' });
     const order = await placeOne();
-    // The unlinked wholesaler is cheaper, but is not offered.
-    const options = (await http.get(`/v1/admin/orders/${order.id}/suppliers`, admin)).json();
-    expect(options.wholesalers.map((w: { id: string }) => w.id)).toEqual([linked.id]);
-    expect(options.suggestedWholesalerId).toBe(linked.id);
-    const refused = await http.post(`/v1/admin/orders/${order.id}/forward`, admin, { wholesalerId: other.id });
-    expect(refused.json().code).toBe('PAY_LATER_NOT_LINKED');
-    const [offer] = await t.db.select().from(supplierOffers).where(eq(supplierOffers.wholesalerId, other.id));
-    expect(offer?.stockQty).toBe(50);
-    expect(await forward(http, admin, order.id, linked.id)).toMatchObject({ status: 'forwarded', paymentMethod: 'pay_later' });
-  });
-
-  it('cannot be split between two wholesalers, even if both are linked', async () => {
-    await link(linked.id, 500_000);
-    await link(other.id, 100);
-    const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Cables' })).json().id;
-    const second = await catalogProduct(http, admin, { categoryId, name: 'Cable', variants: [{ name: 'Std', mrpPaise: 20_000, pricePaise: 10_000 }] });
-    await supply(http, linked.token, second.variantId, 5_000, 10);
-    await supply(http, other.token, second.variantId, 5_000, 10);
-    await http.put(`/v1/cart/items/${second.variantId}`, retailer.token, { qty: 1 });
-    const order = await placeOne();
-    const { items } = (await http.get(`/v1/admin/orders/${order.id}`, admin)).json();
-    const assignments = [
-      { itemId: items[0].id, wholesalerId: linked.id },
-      { itemId: items[1].id, wholesalerId: other.id },
-    ];
-    expect((await http.post(`/v1/admin/orders/${order.id}/forward`, admin, { assignments })).json().code).toBe('PAY_LATER_NO_SPLIT');
-  });
-
-  it('moves the credit to the wholesaler it is sent to, if there is enough there', async () => {
-    await link(linked.id, 500_000);
-    await link(other.id, 100);
-    const order = await placeOne();
-    const to = () => http.post(`/v1/admin/orders/${order.id}/forward`, admin, { wholesalerId: other.id });
-    expect((await to()).json().code).toBe('PAY_LATER_LIMIT');
-    await http.patch(`/v1/admin/pay-later/accounts/${(await account(other.id)).id}`, admin, { creditLimitPaise: 300_000 });
-    expect((await to()).statusCode).toBe(200);
-    expect((await account(linked.id)).usedPaise).toBe(0);
-    expect((await account(other.id)).usedPaise).toBe(order.totalPaise);
-  });
-
-  it('can become a normal order only while it waits for a wholesaler', async () => {
-    await link(linked.id, 500_000);
-    const order = await placeOne();
-    const change = (id: string) => http.post(`/v1/admin/pay-later/bills/${id}/switch-to-normal`, admin, { reason: 'Retailer agreed' });
     expect((await change(order.id)).statusCode).toBe(200);
     expect((await account(linked.id)).usedPaise).toBe(0);
-    await forward(http, admin, order.id, other.id);
     const sent = await placeOne();
-    await forward(http, admin, sent.id, linked.id);
+    await http.post(`/v1/wholesaler/orders/${sent.id}/accept`, linked.token);
     expect((await change(sent.id)).statusCode).toBe(409);
   });
 });
@@ -247,16 +210,14 @@ describe('payments', () => {
 });
 
 describe('who sees what', () => {
-  it('hides wholesalers from the retailer, and other bills from a wholesaler', async () => {
+  it('shows both sides their shared bills, and nobody else’s', async () => {
     await link(linked.id, 500_000);
     const order = await placeOne();
-    await forward(http, admin, order.id, linked.id);
     await deliver(order.id);
 
     const mine = await http.get('/v1/pay-later', retailer.token);
     expect(mine.json().items).toHaveLength(1);
-    expect(mine.body).not.toContain(linked.id);
-    expect(mine.body).not.toContain('Linked Parts');
+    expect(mine.json().items[0].wholesaler).toEqual({ id: linked.id, businessName: 'Linked Parts' });
 
     const theirs = (await http.get('/v1/wholesaler/pay-later', linked.token)).json();
     expect(theirs.totals.owedPaise).toBe(order.totalPaise);
@@ -268,6 +229,13 @@ describe('who sees what', () => {
     for (const token of [linked.token, retailer.token]) {
       expect((await http.post(`/v1/admin/pay-later/bills/${order.id}/payments`, token, forged)).statusCode).toBe(403);
     }
+    // The shop records what it received on its own bills; another shop cannot.
+    const own = (token: string, idempotencyKey: string) =>
+      http.post(`/v1/wholesaler/pay-later/bills/${order.id}/payments`, token, { amountPaise: 1_000, method: 'upi', idempotencyKey });
+    expect((await own(other.token, 'not-my-bill-1')).statusCode).toBe(404);
+    expect((await own(linked.token, 'my-own-bill-1')).json()).toMatchObject({ paidPaise: 1_000 });
+    expect((await http.get(`/v1/wholesaler/pay-later/bills/${order.id}/payments`, other.token)).statusCode).toBe(404);
+    expect((await http.post(`/v1/wholesaler/orders/${order.id}/settled`, linked.token)).json().code).toBe('USE_SETTLE_LATER');
     const filtered = (await http.get('/v1/admin/orders?paymentMethod=pay_later', admin)).json().items;
     expect(filtered.map((o: { id: string }) => o.id)).toEqual([order.id]);
   });

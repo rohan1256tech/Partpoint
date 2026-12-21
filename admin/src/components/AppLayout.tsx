@@ -17,10 +17,11 @@ import {
 import { useDisclosure } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
 import {
-  IconCash,
+  IconArrowsExchange,
+  IconChecklist,
   IconCategory,
   IconChevronDown,
-  IconClockDollar,
+  IconBuildingStore,
   IconGauge,
   IconLogout,
   IconMoon,
@@ -43,6 +44,8 @@ import { NavLink as RouterLink, Outlet, useLocation } from 'react-router';
 import { api } from '../api/client';
 import type { Dashboard } from '../api/types';
 import { useSession } from '../auth/context';
+import { AttentionBell } from './AttentionBell';
+import { useAttention } from '../lib/attention';
 import { Wordmark } from './BrandMark';
 import classes from './AppLayout.module.css';
 
@@ -67,6 +70,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: 'Catalog',
     items: [
       { to: '/catalog/products', label: 'Products', icon: IconPackage },
+      { to: '/catalog/stock-changes', label: 'Stock approvals', icon: IconChecklist },
       { to: '/catalog/categories', label: 'Categories', icon: IconCategory },
       { to: '/catalog/brands', label: 'Brands', icon: IconTag },
     ],
@@ -81,10 +85,10 @@ const NAV: { group: string; items: NavItem[] }[] = [
     ],
   },
   {
-    group: 'Money',
+    group: 'Units',
     items: [
-      { to: '/finance', label: 'Finance', icon: IconCash },
-      { to: '/pay-later', label: 'Pay Later', icon: IconClockDollar },
+      { to: '/shop-pairs', label: 'Shop pairs', icon: IconBuildingStore },
+      { to: '/settlements', label: 'Settlements', icon: IconArrowsExchange },
       { to: '/reports', label: 'Reports', icon: IconReportAnalytics },
     ],
   },
@@ -110,8 +114,11 @@ export function AppLayout() {
     queryFn: () => api.get<Dashboard>('/v1/admin/dashboard'),
     refetchInterval: 60_000,
   });
+  const { data: attention } = useAttention();
   const waiting: Record<string, number> = {
-    '/orders': (dash?.orders.byStatus.placed ?? 0) + (dash?.orders.byStatus.packed ?? 0),
+    '/orders': attention?.orders.length ?? 0,
+    '/catalog/products': attention?.pendingProducts ?? 0,
+    '/catalog/stock-changes': attention?.pendingStockChanges ?? 0,
     '/users': dash?.users.pendingApprovals ?? 0,
     '/marketing/reviews': dash?.openReviewReports ?? 0,
   };
@@ -151,6 +158,7 @@ export function AppLayout() {
             </Text>
           </Group>
           <Group gap="sm">
+            <AttentionBell />
             <Tooltip label={colorScheme === 'dark' ? 'Light theme' : 'Dark theme'}>
               <ActionIcon variant="default" size="lg" radius="xl" onClick={toggleColorScheme} aria-label="Toggle theme">
                 {colorScheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
@@ -211,7 +219,7 @@ export function AppLayout() {
                   leftSection={<Icon size={19} stroke={1.7} />}
                   rightSection={
                     waiting[to] ? (
-                      <Badge size="sm" circle color="red" aria-label={`${waiting[to]} waiting`}>
+                      <Badge size="sm" circle color={isActive(to) ? 'dark' : 'red'} aria-label={`${waiting[to]} waiting`}>
                         {waiting[to]}
                       </Badge>
                     ) : undefined
@@ -225,7 +233,7 @@ export function AppLayout() {
         </AppShell.Section>
         <AppShell.Section className={classes.footer}>
           <Text size="xs" c="gray.6">
-            Sakshay Connect · Parts. Price. Fast Delivery.
+            Rabzo · Fast Parts. Fast Delivery.
           </Text>
         </AppShell.Section>
       </AppShell.Navbar>

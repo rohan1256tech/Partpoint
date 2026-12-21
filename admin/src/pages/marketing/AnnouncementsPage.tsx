@@ -106,7 +106,7 @@ export function AnnouncementsPage() {
                 P
               </Badge>
               <Text size="xs" c="dimmed">
-                {audience === 'delivery' ? 'Sakshay Connect Delivery' : 'Sakshay Connect'} · now
+                {audience === 'delivery' ? 'Rabzo Delivery' : 'Rabzo'} · now
               </Text>
             </Group>
             <Text size="sm" fw={600} lineClamp={1}>

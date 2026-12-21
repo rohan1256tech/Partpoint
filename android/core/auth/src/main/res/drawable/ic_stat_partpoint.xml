@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Status-bar icon: white "P" on transparent, as Android requires for notification icons. -->
+<!-- Status bar icon: the Rabzo R in one colour (Android tints it). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M7,3h6a5,5 0,0 1,0 10h-3v8h-3zM10,6v4h3a2,2 0,0 0,0 -4z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M7.3,7.27L2.83,7.75L7.21,7.85ZM6.73,8.71L1.3,9.13L6.47,9.41ZM5.99,10.28L0.5,10.72L5.68,11.07ZM5.13,11.9L0.98,12.29L4.81,12.64ZM7.3,8.84H11.81L10.79,10.98L2.74,18.07ZM19.7,9.06L21.74,10.95C20.94,11.9 19.67,12.38 18.23,12.42H16.7L18.71,14.94C20.15,16.47 21.74,17.27 23.5,17.56H18.13L12.19,10.34H18.23C19.12,10.34 19.67,9.83 19.7,9.06ZM8.49,5.93H19.51C21.42,5.93 22.64,7.21 22.64,8.81C22.64,9.64 22.32,10.37 21.74,10.95L19.7,9.06C19.57,8.65 19.19,8.33 18.61,8.33H7.53ZM11.58,10.79L17.02,17.37L11.58,13.82L7.62,17.24L3.47,17.97Z" />
 </vector>

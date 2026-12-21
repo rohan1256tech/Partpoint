@@ -1,6 +1,9 @@
 package `in`.partpoint.delivery
 
 import `in`.partpoint.core.ui.itemsLabel
+import `in`.partpoint.core.ui.distance
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import `in`.partpoint.core.ui.SecondaryButton
 import `in`.partpoint.core.auth.push.NotificationPrompt
 import `in`.partpoint.core.auth.push.RefreshOnOrderPush
@@ -100,7 +103,7 @@ import `in`.partpoint.core.ui.SecureScreen
 import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.orderStatusColor
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.rupees
+import `in`.partpoint.core.ui.units
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -228,7 +231,7 @@ fun JobsScreen(onJob: (String) -> Unit, vm: JobsViewModel = hiltViewModel()) {
                                 MessageState(
                                     Icons.Outlined.DeliveryDining,
                                     "No jobs right now",
-                                    if (home.online) "New jobs appear here and you'll get a notification. Pull down to refresh." else "Switch on to start getting jobs.",
+                                    if (home.online) "New jobs appear here by themselves, and your phone rings." else "Switch on to start getting jobs.",
                                 )
                             }
                         }
@@ -242,10 +245,10 @@ fun JobsScreen(onJob: (String) -> Unit, vm: JobsViewModel = hiltViewModel()) {
     }
 }
 
-/** An order waiting for any rider: where to collect, where it goes, what you earn. */
+/** An order waiting for any rider: where to collect, where it goes, how far, and what they get. */
 @Composable
 private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () -> Unit) {
-    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.5.dp, `in`.partpoint.core.ui.BrandColors.Yellow)) {
+    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.5.dp, `in`.partpoint.core.ui.BrandColors.Orange)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -253,11 +256,12 @@ private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () 
                     Text("Ready ${dateTime(j.readySince)} · ${itemsLabel(j.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (j.earningPaise > 0) {
-                    Text("Earn ${rupees(j.earningPaise)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
+                    Text(units(j.earningPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
                 }
             }
-            Leg(Icons.Outlined.Storefront, "Pick up", j.pickup.businessName.orEmpty(), "${j.pickup.city} ${j.pickup.pincode}")
-            Leg(Icons.Outlined.Store, "Deliver to", "${j.drop.city} ${j.drop.pincode}", null)
+            Leg(Icons.Outlined.Storefront, "Pick up", j.pickup.businessName.orEmpty(), j.pickup.full())
+            Leg(Icons.Outlined.Store, "Deliver to", j.drop.full(), null)
+            JobFacts(j.distanceKm, j.collectPaise)
             PrimaryButton("Take this job", onClick = onTake, enabled = enabled, loading = busy)
         }
     }
@@ -269,27 +273,36 @@ private fun JobCard(j: Job, onClick: () -> Unit) {
         onClick = onClick,
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(if (j.isOffer) 2.dp else 1.dp, if (j.isOffer) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = androidx.compose.foundation.BorderStroke(if (j.isOffer) 2.dp else 1.dp, if (j.isOffer) `in`.partpoint.core.ui.BrandColors.Orange else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(j.orderNumber, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 StatusPill(riderStatus(j.status, j.deliveryAccepted), orderStatusColor(j.status))
             }
-            Leg(Icons.Outlined.Storefront, "Pick up", j.pickup?.businessName ?: j.wholesaler.businessName.orEmpty(), j.pickup?.let { "${it.city} ${it.pincode}" })
-            Leg(Icons.Outlined.Store, "Deliver to", j.retailer?.shopName ?: j.address.contactName.orEmpty(), "${j.address.city} ${j.address.pincode}")
-            Text("${itemsLabel(j.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Leg(Icons.Outlined.Storefront, "Pick up", j.pickup?.businessName ?: j.wholesaler.businessName.orEmpty(), j.pickup?.full())
+            Leg(Icons.Outlined.Store, "Deliver to", j.retailer?.shopName ?: j.address.contactName.orEmpty(), j.address.full())
+            Text(itemsLabel(j.itemCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            JobFacts(j.distanceKm, j.collectPaise.takeIf { j.collectedAt == null })
         }
     }
 }
 
+/** How far the trip is, and what to take at the door. */
+@Composable
+private fun JobFacts(distanceKm: Double?, collectPaise: Long?) {
+    val facts = listOfNotNull(distanceKm?.let { "${distance(it)} trip" }, collectPaise?.let { "Collect ${units(it)} at the door" })
+    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+}
+
 @Composable
 private fun Leg(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, name: String, area: String?) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row {
         Icon(icon, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.padding(start = 10.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(listOfNotNull(name, area).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            area?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
@@ -323,7 +336,7 @@ class JobViewModel @Inject constructor(private val api: DeliveryApi, handle: Sav
     fun accept(onError: (String) -> Unit) = step(onError) { api.accept(id) }
     fun pickup(onError: (String) -> Unit) = step(onError) { api.pickup(id) }
     fun startDelivery(onError: (String) -> Unit) = step(onError) { api.outForDelivery(id) }
-    fun deliver(code: String, onError: (String) -> Unit) = step(onError) { api.deliver(id, OtpBody(code)) }
+    fun deliver(code: String, collected: Boolean, onError: (String) -> Unit) = step(onError) { api.deliver(id, DeliverBody(code, collected)) }
 
     fun arriving(onError: (String) -> Unit) = step(onError) { api.arriving(id) }
 
@@ -371,9 +384,7 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                 Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         StepBanner(j)
-                        if (j.paymentMethod == "pay_later" && j.status != "delivered") {
-                            NoticeBanner("The shop pays Sakshay Connect later. Don't collect any money for this order.", title = "Pay Later order", tone = Tone.Warning)
-                        }
+                        if (j.status !in setOf("delivered", "cancelled")) CollectNotice(j)
                         if (j.status == "out_for_delivery") {
                             SecondaryButton(onClick = { vm.arriving(showError) }, enabled = !busy && !j.arriving, modifier = Modifier.fillMaxWidth()) {
                                 Text(if (j.arriving) "Shop told you're almost there" else "Tell the shop I'm almost there")
@@ -446,7 +457,7 @@ private fun StepBanner(j: Job) {
         j.status == "assigned" -> "Go to the pickup" to "Collect the parcel and the GST invoice, tick each item, then tap Picked up."
         j.status == "picked_up" -> "Parcel collected" to "Start the delivery when you leave for the shop."
         j.status == "out_for_delivery" -> "Deliver the parcel" to "Hand it over, then ask the shop for their 4-digit delivery code."
-        j.status == "delivered" -> "Delivered" to "Well done. Your earning for this job has been added."
+        j.status == "delivered" -> "Delivered" to "Well done. Your units for this job have been added."
         j.status == "cancelled" -> "Cancelled" to "This order was cancelled. Nothing more to do."
         else -> riderStatus(j.status) to ""
     }
@@ -468,12 +479,27 @@ private fun StepBanner(j: Job) {
         trailing = j.riderPayPaise?.takeIf { it > 0 }?.let { pay ->
             {
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
-                    Text(if (j.status == "delivered") "Earned" else "You earn", style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f))
-                    Text(rupees(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+                    Text(if (j.status == "delivered") "You got" else "For you", style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f))
+                    Text(units(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
                 }
             }
         },
     )
+}
+
+/** Says plainly whether the rider takes anything at the door, so nobody asks the shop twice. */
+@Composable
+private fun CollectNotice(j: Job) {
+    val collect = j.collectPaise
+    if (collect != null && j.collectedAt == null) {
+        NoticeBanner(
+            "Take ${units(collect)} from the shop before you hand over the parcel, then bring it to ${j.wholesaler.businessName ?: "the wholesaler"}.",
+            title = "Collect ${units(collect)} at the door",
+            tone = Tone.Warning,
+        )
+    } else {
+        NoticeBanner("The shop settles this order with the wholesaler. Take nothing at the door.", title = "Nothing to collect")
+    }
 }
 
 @Composable
@@ -523,7 +549,7 @@ private fun ActionBar(j: Job, busy: Boolean, allChecked: Boolean, vm: JobViewMod
                     TextButton(onClick = onDecline, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Can't do this job? Give it back") }
                 }
                 j.status == "picked_up" -> PrimaryButton("Start delivery", onClick = { vm.startDelivery(showError) }, loading = busy)
-                j.status == "out_for_delivery" -> CodeEntry(busy) { code -> vm.deliver(code, showError) }
+                j.status == "out_for_delivery" -> CodeEntry(busy, j.collectPaise.takeIf { j.collectedAt == null }) { code, collected -> vm.deliver(code, collected, showError) }
             }
         }
     }
@@ -531,10 +557,21 @@ private fun ActionBar(j: Job, busy: Boolean, allChecked: Boolean, vm: JobViewMod
 
 /** The retailer reads out their code; a wrong code costs an attempt (5 at most), so the field is explicit. */
 @Composable
-private fun CodeEntry(busy: Boolean, onSubmit: (String) -> Unit) {
+private fun CodeEntry(busy: Boolean, collectPaise: Long?, onSubmit: (code: String, collected: Boolean) -> Unit) {
     SecureScreen()
     var code by rememberSaveable { mutableStateOf("") }
+    var collected by rememberSaveable { mutableStateOf(false) }
+    val ready = code.length == 4 && (collectPaise == null || collected)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (collectPaise != null) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = collected, enabled = !busy, role = Role.Checkbox, onValueChange = { collected = it }).padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = collected, onCheckedChange = null)
+                Text("I have collected ${units(collectPaise)} from the shop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
+            }
+        }
         OutlinedTextField(
             value = code,
             onValueChange = { code = it.filter(Char::isDigit).take(4) },
@@ -542,10 +579,10 @@ private fun CodeEntry(busy: Boolean, onSubmit: (String) -> Unit) {
             singleLine = true,
             textStyle = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 12.sp, textAlign = TextAlign.Center),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (code.length == 4 && !busy) onSubmit(code) }),
+            keyboardActions = KeyboardActions(onDone = { if (ready && !busy) onSubmit(code, collected) }),
             modifier = Modifier.fillMaxWidth(),
         )
-        PrimaryButton("Confirm delivery", onClick = { onSubmit(code) }, enabled = code.length == 4, loading = busy)
+        PrimaryButton("Confirm delivery", onClick = { onSubmit(code, collected) }, enabled = ready, loading = busy)
     }
 }
 

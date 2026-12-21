@@ -18,13 +18,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { DeliveryPartner, OrderDetail } from '../../api/types';
-import { dateTime, rupees } from '../../lib/format';
-import { RupeeInput } from '../../components/MoneyInput';
+import { dateTime, units } from '../../lib/format';
+import { UnitsInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 import { OrderStatusBadge } from './OrderStatusBadge';
-import { ADMIN_CANCELLABLE, ASSIGNABLE, DELIVERY_OTP_MAX_ATTEMPTS, INVOICED, ORDER_STATUS_LABEL } from './orderStatus';
+import { ADMIN_CANCELLABLE, ASSIGNABLE, ATTENTION_LABEL, DELIVERY_OTP_MAX_ATTEMPTS, INVOICED, ORDER_STATUS_LABEL, SETTLE_LABEL } from './orderStatus';
 import { PayLaterInfo } from './PayLaterInfo';
-import { SupplierSection } from './SupplierSection';
 
 export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string | null; onClose: () => void }) {
   // Following a link to another part of a split order replaces the drawer's order.
@@ -48,7 +47,7 @@ export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string |
 }
 
 function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void }) {
-  const invalidate = [['orders'], ['order'], ['dashboard'], ['delivery-partners']];
+  const invalidate = [['orders'], ['order'], ['dashboard'], ['delivery-partners'], ['attention']];
   const [downloading, setDownloading] = useState(false);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
 
@@ -86,7 +85,7 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
       )}
       {o.siblings.length > 0 && (
         <Alert color="blue" variant="light" title="Split order">
-          <Text size="sm">This order was split across wholesalers. Other parts:</Text>
+          <Text size="sm">An older order that was split across wholesalers. Other parts:</Text>
           <Group gap="xs" mt={4}>
             {o.siblings.map((s) => (
               <Button key={s.id} size="compact-xs" variant="default" onClick={() => onOpen(s.id)}>
@@ -96,8 +95,15 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
           </Group>
         </Alert>
       )}
+      {o.attention && (
+        <Alert color="red" title={ATTENTION_LABEL[o.attention]}>
+          {o.attention === 'shop_waiting'
+            ? `Call ${o.wholesaler?.businessName ?? 'the shop'}${o.pickup?.phone ? ` on ${o.pickup.phone}` : ''}, or cancel the order so the retailer can choose another shop.`
+            : 'Choose a rider below. The order moves to them at once.'}
+        </Alert>
+      )}
       {o.cancelReason && (
-        <Alert color="gray" title="Cancelled">
+        <Alert color="gray" title={o.cancelledBy === 'wholesaler' ? 'Not accepted by the shop' : 'Cancelled'}>
           {o.cancelReason}
         </Alert>
       )}
@@ -117,14 +123,15 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
           </Text>
         </Party>
         <Party title="Wholesaler (pick up from)">
-          <Text size="sm" fw={600} c={o.wholesaler ? undefined : 'red'}>
-            {o.wholesaler?.businessName ?? 'Not chosen yet'}
+          <Text size="sm" fw={600} c={o.wholesaler ? undefined : 'dimmed'}>
+            {o.wholesaler?.businessName ?? 'None'}
           </Text>
           {o.pickup && (
             <Text size="sm" c="dimmed">
               {o.pickup.addressLine}
               <br />
               {o.pickup.city}, {o.pickup.state} {o.pickup.pincode}
+              {o.distanceKm != null && ` · ${o.distanceKm} km from the retailer`}
               {o.pickup.phone && (
                 <>
                   <br />
@@ -141,9 +148,8 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
           <Table.Tr>
             <Table.Th>Item</Table.Th>
             <Table.Th ta="right">Qty</Table.Th>
-            <Table.Th ta="right">Unit price</Table.Th>
-            {o.supplyTotalPaise !== null && <Table.Th ta="right">Supply price</Table.Th>}
-            <Table.Th ta="right">Amount</Table.Th>
+            <Table.Th ta="right">Rate</Table.Th>
+            <Table.Th ta="right">Total</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -157,13 +163,8 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
                 </Text>
               </Table.Td>
               <Table.Td ta="right">{i.qty}</Table.Td>
-              <Table.Td ta="right">{rupees(i.unitPricePaise)}</Table.Td>
-              {o.supplyTotalPaise !== null && (
-                <Table.Td ta="right" c="dimmed">
-                  {i.supplyUnitPricePaise !== null ? rupees(i.supplyUnitPricePaise) : '—'}
-                </Table.Td>
-              )}
-              <Table.Td ta="right">{rupees(i.lineTotalPaise)}</Table.Td>
+              <Table.Td ta="right">{units(i.unitPricePaise)}</Table.Td>
+              <Table.Td ta="right">{units(i.lineTotalPaise)}</Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -173,21 +174,14 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
         {o.discountPaise > 0 && <Money label="Discount" paise={-o.discountPaise} />}
         {o.deliveryFeePaise > 0 && <Money label="Delivery fee" paise={o.deliveryFeePaise} />}
         <Money label="Total" paise={o.totalPaise} bold />
-        {o.supplyTotalPaise !== null && <Money label="Paid to wholesaler" paise={o.supplyTotalPaise} dimmed />}
-        {o.commissionPaise !== null && <Money label="Margin" paise={o.commissionPaise} dimmed />}
+        {o.commissionPaise !== null && <Money label="Rabzo commission" paise={o.commissionPaise} dimmed />}
       </Stack>
+      <SettleInfo o={o} />
       <PayLaterInfo o={o} invalidate={invalidate} />
       {o.arriving && (
         <Text fw={600} c="orange">
           The delivery partner is almost at the shop
         </Text>
-      )}
-
-      {o.status === 'placed' && (
-        <>
-          <Divider />
-          <SupplierSection o={o} invalidate={invalidate} />
-        </>
       )}
 
       <Divider />
@@ -215,6 +209,23 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
   );
 }
 
+/** How the retailer settles with the shop, and where the amount is now. */
+function SettleInfo({ o }: { o: OrderDetail }) {
+  if (!o.paymentMethod || o.paymentMethod === 'pay_later') return null; // PayLaterInfo shows those
+  const state = o.settledAt
+    ? `The shop confirmed it has ${units(o.totalPaise)} (${dateTime(o.settledAt)})`
+    : o.collectedAt
+      ? `${o.deliveryPartner?.name ?? 'The rider'} collected ${units(o.totalPaise)} (${dateTime(o.collectedAt)}) and still has to hand it to the shop`
+      : o.paymentMethod === 'on_delivery'
+        ? `The rider collects ${units(o.totalPaise)} at the door for the shop`
+        : 'The retailer and the shop settle this between themselves';
+  return (
+    <Text size="sm" c={o.collectedAt && !o.settledAt ? 'orange' : 'dimmed'}>
+      <b>{SETTLE_LABEL[o.paymentMethod]}.</b> {state}.
+    </Text>
+  );
+}
+
 function minutesSince(iso: string | undefined): number | null {
   return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 60_000) : null;
 }
@@ -239,12 +250,12 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
   });
   const locked = (o.deliveryOtpAttempts ?? 0) >= DELIVERY_OTP_MAX_ATTEMPTS;
   // Rider pay can change until a rider has the job; raising it on a packed order re-offers it.
-  const payEditable = !o.deliveryPartner && ['forwarded', 'accepted', 'packed'].includes(o.status);
+  const payEditable = !o.deliveryPartner && ['placed', 'forwarded', 'accepted', 'packed'].includes(o.status);
   const [pay, setPay] = useState<number | null>(null);
   const setRiderPay = useAction({
     run: () => api.put<OrderDetail>(`/v1/admin/orders/${o.id}/rider-pay`, { riderPayPaise: pay }),
     success: (r: OrderDetail) =>
-      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider pay raised. Riders were told again' : 'Rider pay updated',
+      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider units raised. Riders were told again' : 'Rider units updated',
     invalidate,
     onDone: () => setPay(null),
   });
@@ -266,27 +277,27 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
             : 'No rider assigned.'}
         </Text>
       )}
-      {waitingMin !== null && waitingMin >= 10 && (
+      {waitingMin !== null && waitingMin >= 10 && !o.attention && (
         <Alert color="orange" title={`No rider has taken it for ${waitingMin} minutes`}>
-          Assign a rider yourself, or raise the rider pay to offer it again.
+          Assign a rider yourself, or raise the rider units to offer it again.
         </Alert>
       )}
       {o.riderPayPaise != null && (
         <Group align="flex-end" gap="sm">
           {payEditable ? (
             <>
-              <RupeeInput label="Rider pay" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
+              <UnitsInput label="Rider units" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
               <Button
                 variant="default"
                 onClick={() => setRiderPay.mutate(undefined)}
                 disabled={pay === null || pay === o.riderPayPaise}
                 loading={setRiderPay.isPending}
               >
-                Save pay
+                Save
               </Button>
             </>
           ) : (
-            <Text size="sm">Rider earns {rupees(o.riderPayPaise)} for this delivery</Text>
+            <Text size="sm">The rider receives {units(o.riderPayPaise)} for this delivery</Text>
           )}
         </Group>
       )}
@@ -303,17 +314,17 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
       {ASSIGNABLE.includes(o.status) && (
         <Group align="flex-end">
           <Select
-            label={o.deliveryPartner ? 'Reassign to' : 'Assign a rider'}
+            label={o.deliveryPartner ? 'Move to another rider' : 'Assign a rider'}
             placeholder={partners.isLoading ? 'Loading…' : 'Choose an available rider'}
             data={(partners.data?.items ?? [])
               .filter((p) => p.id !== o.deliveryPartner?.id)
               .map((p) => ({
                 value: p.id,
-                label: `${p.name}${p.vehicleType ? ` (${p.vehicleType})` : ''} · ${p.activeDeliveries} active`,
+                label: `${p.name}${p.vehicleNumber ? ` (${p.vehicleNumber})` : ''} · ${p.activeDeliveries} active`,
               }))}
             value={partnerId}
             onChange={setPartnerId}
-            nothingFoundMessage="No riders are available"
+            nothingFoundMessage="No riders are online"
             searchable
             w={320}
           />
@@ -374,7 +385,7 @@ function Money({ label, paise, bold, dimmed }: { label: string; paise: number; b
         {label}
       </Text>
       <Text size="sm" fw={bold ? 700 : undefined} c={dimmed ? 'dimmed' : undefined} w={120} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-        {rupees(paise)}
+        {units(paise)}
       </Text>
     </Group>
   );

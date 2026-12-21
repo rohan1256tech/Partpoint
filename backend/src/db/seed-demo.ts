@@ -158,7 +158,8 @@ try {
     process.exit(0);
   }
 
-  app = await buildApp({ env, db, checks: { postgres: async () => void (await pool.query('SELECT 1')) } });
+  // The seed signs its accounts in by email, which the apps no longer do.
+  app = await buildApp({ env: { ...env, ALLOW_CODE_LOGIN: true }, db, checks: { postgres: async () => void (await pool.query('SELECT 1')) } });
   out('Seeding demo marketplace…');
 
   // A short-lived operator account for the admin steps; disabled again at the end.
@@ -168,7 +169,7 @@ try {
   const admin = await login(opsEmail, 'admin', opsTotp);
 
   // Realistic platform settings, so delivery fees and rider earnings show up in the data.
-  await call('PATCH', '/v1/admin/settings', admin, { deliveryFeePaise: r(40), deliveryEarningPaise: r(30), minOrderPaise: r(300) });
+  await call('PATCH', '/v1/admin/settings', admin, { deliveryFeePaise: r(40), deliveryEarningPaise: r(30), minOrderPaise: r(500) });
 
   // Catalog structure
   const catId: Record<string, string> = {};
@@ -217,11 +218,11 @@ try {
   }
   INFO(`${wholesalers.length} wholesalers, ${ACCOUNTS.retailers.length} retailers (1 pending), ${ACCOUNTS.riders.length} riders (1 pending)`);
 
-  // Partpoint's catalog (created by the admin), and each wholesaler's stock of it.
-  const variants: { id: string; productId: string }[] = [];
-  let offers = 0;
+  // Each wholesaler's shop: the first one listed for a product sells it, with its stock.
+  const variants: { id: string; productId: string; shop: Account }[] = [];
   for (const p of PRODUCTS) {
-    const created = await call<{ id: string; variants: { id: string; name: string }[] }>('POST', '/v1/admin/products', admin, {
+    const shop = wholesalers[p.variants[0]?.offers[0]?.[0] ?? 0] as Account;
+    const created = await call<{ id: string; variants: { id: string; name: string }[] }>('POST', '/v1/wholesaler/products', shop.token, {
       categoryId: catId[p.cat],
       brandId: brandId[p.brand],
       name: p.name,
@@ -233,95 +234,74 @@ try {
         name: v.name,
         mrpPaise: r(v.mrp),
         pricePaise: r(v.price),
+        stockQty: v.offers.reduce((most, [, , stock]) => Math.max(most, stock), 0),
         slabs: (v.slabs ?? []).map(([minQty, price]) => ({ minQty, pricePaise: r(price) })),
       })),
     });
     await call('POST', `/v1/admin/products/${created.id}/publish`, admin);
     for (const seed of p.variants) {
       const variant = created.variants.find((x) => x.name === seed.name) as { id: string };
-      variants.push({ id: variant.id, productId: created.id });
-      for (const [wi, supplyPrice, stock] of seed.offers) {
-        await call('PUT', `/v1/wholesaler/catalog/variants/${variant.id}/offer`, (wholesalers[wi] as Account).token, {
-          supplyPricePaise: r(supplyPrice),
-          stockQty: stock,
-        });
-        offers++;
-      }
+      variants.push({ id: variant.id, productId: created.id, shop });
     }
   }
-  INFO(`${PRODUCTS.length} products, ${variants.length} variants, ${offers} wholesaler offers`);
+  INFO(`${PRODUCTS.length} products, ${variants.length} variants in ${wholesalers.length} shops`);
 
-  // Orders in every status. Retailers buy from Partpoint; the admin forwards each order to a wholesaler.
-  const place = async (retailer: (typeof retailers)[number], items: [number, number][]) => {
-    for (const [vi, qty] of items) await call('PUT', `/v1/cart/items/${(variants[vi] as { id: string }).id}`, retailer.token, { qty });
-    const res = await call<{ orders: { id: string }[] }>('POST', '/v1/orders', retailer.token, { addressId: retailer.addressId, idempotencyKey: `seed-${Math.random()}` });
-    return (res.orders[0] as { id: string }).id;
+  // Orders in every status, each from one shop. The product is given by its variant index.
+  type Retailer = (typeof retailers)[number];
+  const place = async (retailer: Retailer, vi: number, qty: number, extra: object = {}) => {
+    const item = variants[vi] as (typeof variants)[number];
+    await call('PUT', `/v1/cart/items/${item.id}`, retailer.token, { qty });
+    const res = await call<{ orders: { id: string }[] }>('POST', '/v1/orders', retailer.token, {
+      addressId: retailer.addressId,
+      shopId: item.shop.id,
+      idempotencyKey: `seed-${Math.random()}`,
+      ...extra,
+    });
+    return { id: (res.orders[0] as { id: string }).id, shop: item.shop, productId: item.productId, retailer };
   };
-  const forward = (orderId: string, w: Account) => call('POST', `/v1/admin/orders/${orderId}/forward`, admin, { wholesalerId: w.id });
-  const [rA, rB, rC] = retailers as [(typeof retailers)[number], (typeof retailers)[number], (typeof retailers)[number]];
-  const [wA, wB, wC] = wholesalers as [Account, Account, Account];
+  type Placed = Awaited<ReturnType<typeof place>>;
+  const pack = async (o: Placed) => {
+    await call('POST', `/v1/wholesaler/orders/${o.id}/accept`, o.shop.token);
+    await call('POST', `/v1/wholesaler/orders/${o.id}/pack`, o.shop.token);
+  };
+  const ride = async (o: Placed, rider: Account) => {
+    await pack(o);
+    await call('POST', `/v1/delivery/jobs/${o.id}/take`, rider.token);
+    await call('POST', `/v1/delivery/orders/${o.id}/pickup`, rider.token);
+    await call('POST', `/v1/delivery/orders/${o.id}/out-for-delivery`, rider.token);
+  };
+  const deliver = async (o: Placed, rider: Account, review?: { rating: number; comment: string }) => {
+    await ride(o, rider);
+    const { deliveryOtp } = await call<{ deliveryOtp: string }>('GET', `/v1/orders/${o.id}`, o.retailer.token);
+    await call('POST', `/v1/delivery/orders/${o.id}/deliver`, rider.token, { otp: deliveryOtp, collected: true });
+    if (review) await call('PUT', `/v1/orders/${o.id}/reviews/${o.productId}`, o.retailer.token, review);
+  };
+  const [rA, rB, rC] = retailers as [Retailer, Retailer, Retailer];
   const [riderA, riderB] = riders as [Account, Account];
-  const deliver = async (orderId: string, w: Account, rider: Account, retailer: Account, review?: { productId: string; rating: number; comment: string }) => {
-    await forward(orderId, w);
-    await call('POST', `/v1/wholesaler/orders/${orderId}/accept`, w.token);
-    await call('POST', `/v1/wholesaler/orders/${orderId}/pack`, w.token);
-    await call('POST', `/v1/admin/orders/${orderId}/assign`, admin, { deliveryPartnerId: rider.id });
-    await call('POST', `/v1/delivery/orders/${orderId}/accept`, rider.token);
-    await call('POST', `/v1/delivery/orders/${orderId}/pickup`, rider.token);
-    await call('POST', `/v1/delivery/orders/${orderId}/out-for-delivery`, rider.token);
-    const { deliveryOtp } = await call<{ deliveryOtp: string }>('GET', `/v1/orders/${orderId}`, retailer.token);
-    await call('POST', `/v1/delivery/orders/${orderId}/deliver`, rider.token, { otp: deliveryOtp });
-    if (review) await call('PUT', `/v1/orders/${orderId}/reviews/${review.productId}`, retailer.token, { rating: review.rating, comment: review.comment });
-  };
 
   // Variant indexes follow PRODUCTS order: 0–1 A15 display, 2–3 Note 12 display, 4 Note 12 battery, 5 Orbit battery,
   // 6 charging board, 7 flex, 8–9 back panel, 10 camera, 11 speaker, 12–13 20W charger, 14 33W charger, 15–16 cable,
   // 17 earphones, 18 earbuds, 19 cover, 20–21 tempered glass, 22 power bank.
-  const v = (i: number) => (variants[i] as { productId: string }).productId;
-  await deliver(await place(rA, [[4, 10], [20, 50]]), wA, riderA, rA, { productId: v(4), rating: 5, comment: 'Batteries fit perfectly, delivered the same day.' });
-  await deliver(await place(rB, [[0, 2], [6, 5]]), wA, riderB, rB, { productId: v(0), rating: 4, comment: 'Display quality is good, packing could be better.' });
-  await deliver(await place(rA, [[17, 20], [12, 10]]), wC, riderA, rA, { productId: v(17), rating: 2, comment: 'Two pairs stopped working in a week. Call me on 98xxxxxx for a better deal!!' });
-  await deliver(await place(rC, [[11, 6]]), wB, riderB, rC);
-
-  const outForDelivery = await place(rB, [[2, 1]]);
-  await forward(outForDelivery, wC);
-  await call('POST', `/v1/wholesaler/orders/${outForDelivery}/accept`, wC.token);
-  await call('POST', `/v1/wholesaler/orders/${outForDelivery}/pack`, wC.token);
-  await call('POST', `/v1/admin/orders/${outForDelivery}/assign`, admin, { deliveryPartnerId: riderA.id });
-  await call('POST', `/v1/delivery/orders/${outForDelivery}/accept`, riderA.token);
-  await call('POST', `/v1/delivery/orders/${outForDelivery}/pickup`, riderA.token);
-  await call('POST', `/v1/delivery/orders/${outForDelivery}/out-for-delivery`, riderA.token);
-
-  // Split across two wholesalers: only Lamington has the camera, only Nashik the speaker.
-  const split = await place(rC, [[10, 1], [11, 4]]);
-  const { items: splitItems } = await call<{ items: { id: string; productName: string }[] }>('GET', `/v1/admin/orders/${split}`, admin);
-  await call('POST', `/v1/admin/orders/${split}/forward`, admin, {
-    assignments: splitItems.map((i) => ({ itemId: i.id, wholesalerId: i.productName.startsWith('Rear camera') ? wC.id : wB.id })),
+  // rB is paired with the shop of the display, so their order is settled on delivery and the rider holds the amount.
+  await call('POST', '/v1/admin/pay-later/accounts', admin, {
+    retailerId: rB.id,
+    wholesalerId: (variants[0] as { shop: Account }).shop.id,
+    creditLimitPaise: r(20_000),
   });
-  const cameraPart = (await call<{ items: { id: string; status: string }[] }>('GET', '/v1/wholesaler/orders', wC.token)).items.find(
-    (o) => o.status === 'forwarded',
-  );
-  if (cameraPart) {
-    await call('POST', `/v1/wholesaler/orders/${cameraPart.id}/accept`, wC.token);
-    await call('POST', `/v1/wholesaler/orders/${cameraPart.id}/pack`, wC.token);
-  }
+  await deliver(await place(rA, 4, 10), riderA, { rating: 5, comment: 'Batteries fit perfectly, delivered the same day.' });
+  await deliver(await place(rB, 0, 2, { paymentMethod: 'on_delivery' }), riderB, { rating: 4, comment: 'Display quality is good, packing could be better.' });
+  await deliver(await place(rA, 17, 20), riderA, { rating: 2, comment: 'Two pairs stopped working in a week. Call me on 98xxxxxx for a better deal!!' });
+  await ride(await place(rB, 2, 1), riderA);
+  await pack(await place(rC, 10, 1)); // waiting for a rider
 
-  const accepted = await place(rA, [[15, 20]]);
-  await forward(accepted, wA);
-  await call('POST', `/v1/wholesaler/orders/${accepted}/accept`, wA.token);
-
-  // Handed back by a wholesaler: waiting for the admin to choose another.
-  const handedBack = await place(rB, [[19, 30]]);
-  await forward(handedBack, wB);
-  await call('POST', `/v1/wholesaler/orders/${handedBack}/reject`, wB.token, { reason: 'Stock damaged in the godown' });
-
-  await place(rB, [[4, 5], [20, 25]]); // new, waiting for the admin
-  const forwarded = await place(rC, [[12, 10]]);
-  await forward(forwarded, wA); // waiting for the wholesaler to accept
-
-  const cancelled = await place(rA, [[5, 1]]);
-  await call('POST', `/v1/admin/orders/${cancelled}/cancel`, admin, { reason: 'Retailer asked to cancel: ordered the wrong model.' });
-  INFO('12 orders: 4 delivered, 1 out for delivery, 1 split (packed + forwarded), 1 accepted, 1 forwarded, 2 waiting for the admin (one handed back), 1 cancelled');
+  const accepted = await place(rA, 15, 20);
+  await call('POST', `/v1/wholesaler/orders/${accepted.id}/accept`, accepted.shop.token);
+  const rejected = await place(rB, 19, 30);
+  await call('POST', `/v1/wholesaler/orders/${rejected.id}/reject`, rejected.shop.token, { reason: 'Stock damaged in the godown' });
+  await place(rC, 12, 10); // waiting for the shop to accept
+  const cancelled = await place(rA, 5, 1);
+  await call('POST', `/v1/admin/orders/${cancelled.id}/cancel`, admin, { reason: 'Retailer asked to cancel: ordered the wrong model.' });
+  INFO('9 orders: 3 delivered, 1 out for delivery, 1 packed, 1 accepted, 1 placed, 1 rejected by the shop, 1 cancelled');
 
   // A reported review for the moderation queue (the one with a phone number in it).
   const { items } = await call<{ items: { id: string; rating: number }[] }>('GET', '/v1/admin/reviews?limit=50', admin);
@@ -329,7 +309,7 @@ try {
   if (spam) await call('POST', `/v1/reviews/${spam.id}/report`, rB.token, { reason: 'Contains a phone number and advertising' });
 
   await call('POST', '/v1/admin/coupons', admin, { code: 'WELCOME10', description: '10% off your first order', discountType: 'percent', discountValue: 1000, maxDiscountPaise: r(200), minOrderPaise: r(500), perUserLimit: 1, isActive: true });
-  await call('POST', '/v1/admin/coupons', admin, { code: 'BULK250', description: '₹250 off orders above ₹5,000', discountType: 'flat', discountValue: r(250), minOrderPaise: r(5000), perUserLimit: 3, isActive: true });
+  await call('POST', '/v1/admin/coupons', admin, { code: 'BULK250', description: '250 units off orders above 5,000 units', discountType: 'flat', discountValue: r(250), minOrderPaise: r(5000), perUserLimit: 3, isActive: true });
   INFO('1 reported review, 2 coupons');
 
   // Disable the seed operator: no password, no 2FA, marked deleted.

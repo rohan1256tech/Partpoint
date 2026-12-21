@@ -64,7 +64,9 @@ import `in`.partpoint.core.auth.push.PushRegistrar
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
 import `in`.partpoint.core.ui.BrandColors as Brand
-import `in`.partpoint.core.ui.rupees
+import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.distance
+import androidx.compose.runtime.produceState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,6 +105,9 @@ class JobPopupViewModel @Inject constructor(val registrar: PushRegistrar, privat
         }
     }
 
+    /** The full addresses behind the offer; the notification itself carries only the areas. */
+    suspend fun details(orderId: String): OpenJob? = runCatching { api.openJobs().items.firstOrNull { it.id == orderId } }.getOrNull()
+
     fun skip(offer: JobOffer) = registrar.dismissJob(offer.orderId)
 }
 
@@ -140,6 +145,7 @@ fun JobOfferPopup(onTaken: (orderId: String) -> Unit, vm: JobPopupViewModel = hi
     LaunchedEffect(o) { if (o.autoAccept) vm.accept(o) { taken(it) } }
     if (!o.autoAccept) Ringing(o.orderId)
 
+    val job by produceState<OpenJob?>(null, o.orderId) { value = vm.details(o.orderId) }
     var left by remember(o) { mutableFloatStateOf(1f) }
     LaunchedEffect(o) {
         val start = System.currentTimeMillis()
@@ -164,24 +170,26 @@ fun JobOfferPopup(onTaken: (orderId: String) -> Unit, vm: JobPopupViewModel = hi
                         Column(Modifier.weight(1f)) {
                             Text("New delivery", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                if (o.earningPaise > 0) "Earn ${rupees(o.earningPaise)}" else "Delivery job",
+                                if (o.unitsPaise > 0) units(o.unitsPaise) else "Delivery job",
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text("Order #${o.orderNumber} · ${o.itemCount} item${if (o.itemCount == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
                         }
-                        Box(Modifier.size(56.dp).background(Brand.YellowSoft, CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(56.dp).background(Brand.OrangeSoft, CircleShape), contentAlignment = Alignment.Center) {
                             Text("${(left * RING_MS / 1000).toInt()}s", fontWeight = FontWeight.Bold)
                         }
                     }
                     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Leg(Icons.Outlined.Storefront, "Pickup", listOfNotNull(o.pickupName, o.pickupCity.ifBlank { null }).joinToString(", "))
-                            Leg(Icons.Outlined.LocationOn, "Drop", "${o.dropCity} ${o.dropPincode}".trim())
+                            Leg(Icons.Outlined.Storefront, "Pickup", listOfNotNull(o.pickupName, job?.pickup?.full() ?: o.pickupCity.ifBlank { null }).joinToString(", "))
+                            Leg(Icons.Outlined.LocationOn, "Drop", job?.drop?.full() ?: "${o.dropCity} ${o.dropPincode}".trim())
+                            val facts = listOfNotNull(job?.distanceKm?.let { "${distance(it)} trip" }, job?.collectPaise?.let { "Collect ${units(it)} at the door" })
+                            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Text(
-                        "Full addresses and phone numbers show once you accept.",
+                        "Names and phone numbers show once you accept.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

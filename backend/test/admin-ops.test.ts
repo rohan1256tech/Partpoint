@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { retailerProfiles } from '../src/db/schema.js';
+import { orders, retailerProfiles } from '../src/db/schema.js';
 import { csvCell, toCsv } from '../src/lib/csv.js';
 import { deliveryOtp } from '../src/modules/orders/delivery-otp.js';
-import { api, catalogProduct, forward, supply, createTestApp, resetDb, signIn, testEnv, type TestContext } from './helpers.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, testEnv, type TestContext } from './helpers.js';
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -42,14 +42,13 @@ beforeEach(async () => {
   rider = await signIn(t, 'delivery');
   const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Chargers' })).json().id;
   const p = await catalogProduct(http, admin, {
+    wholesalerId: wholesaler.id,
     categoryId,
     name: '20W USB-C Fast Charger',
-    variants: [{ name: 'White', mrpPaise: 50_000, pricePaise: 40_000 }],
+    variants: [{ name: 'White', mrpPaise: 50_000, pricePaise: 40_000, stockQty: 1_000 }],
   });
   productId = p.productId;
   variantId = p.variantId;
-  // Supplied at ₹380: Partpoint keeps 5% of the ₹400 price.
-  await supply(http, wholesaler.token, variantId, 38_000, 1_000);
   addressId = (
     await http.post('/v1/me/addresses', retailer.token, {
       contactName: 'Ravi',
@@ -75,7 +74,6 @@ async function placedOrder(qty = 5, extra: Record<string, unknown> = {}): Promis
 /** Runs an order all the way to delivered. 5 × ₹400 = ₹2,000 goods by default. */
 async function deliveredOrder(qty = 5): Promise<string> {
   const id = await placedOrder(qty);
-  await forward(http, admin, id, wholesaler.id);
   await http.post(`/v1/wholesaler/orders/${id}/accept`, wholesaler.token);
   await http.post(`/v1/wholesaler/orders/${id}/pack`, wholesaler.token);
   await http.post(`/v1/admin/orders/${id}/assign`, admin, { deliveryPartnerId: rider.id });
@@ -203,45 +201,39 @@ describe('reviews and moderation', () => {
 });
 
 describe('finance', () => {
-  it('tracks what each wholesaler is owed and the payouts against it', async () => {
-    await deliveredOrder(5); // goods ₹2,000, commission 5% = ₹100 → owed ₹1,900
-    await placedOrder(5); // not delivered: not owed yet
+  const receive = (amountPaise: number, reference = 'UTR123456') =>
+    http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/receipts`, admin, { amountPaise, reference });
 
+  it('tracks the commission each wholesaler owes and what was received', async () => {
+    await http.patch('/v1/admin/settings', admin, { deliveryFeePaise: 4_000 });
+    await deliveredOrder(5); // goods 2,000: 5% commission 100, plus the 40 delivery fee
+    await placedOrder(5); // not delivered: nothing owed yet
     const [row] = (await http.get('/v1/admin/finance/wholesalers', admin)).json().items;
-    expect(row).toMatchObject({
-      wholesalerId: wholesaler.id,
-      deliveredOrders: 1,
-      goodsPaise: 200_000,
-      commissionPaise: 10_000,
-      owedPaise: 190_000,
-      paidPaise: 0,
-      balancePaise: 190_000,
-    });
+    expect(row).toMatchObject({ wholesalerId: wholesaler.id, deliveredOrders: 1, balancePaise: 0, commissionOwedPaise: 14_000, commissionDuePaise: 14_000 });
 
-    const tooMuch = await http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/payouts`, admin, {
-      amountPaise: 190_001,
-      reference: 'UTR123456',
-    });
-    expect(tooMuch.json()).toMatchObject({ code: 'PAYOUT_EXCEEDS_BALANCE', error: 'The outstanding balance is ₹1900.00' });
-
-    const paid = await http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/payouts`, admin, {
-      amountPaise: 150_000,
-      reference: 'UTR123456',
-    });
-    expect(paid.statusCode).toBe(201);
-
+    expect((await receive(14_001)).json()).toMatchObject({ code: 'RECEIPT_EXCEEDS_DUE', error: 'Only 140 units are due' });
+    expect((await receive(10_000)).statusCode).toBe(201);
     const mine = (await http.get('/v1/wholesaler/finance', wholesaler.token)).json();
-    expect(mine.balance).toMatchObject({ paidPaise: 150_000, balancePaise: 40_000 });
-    expect(mine.payouts).toMatchObject([{ amountPaise: 150_000, reference: 'UTR123456' }]);
+    expect(mine.balance).toMatchObject({ commissionReceivedPaise: 10_000, commissionDuePaise: 4_000 });
+    expect(mine.receipts).toMatchObject([{ amountPaise: 10_000, reference: 'UTR123456' }]);
+    expect((await http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/receipts`, wholesaler.token, { amountPaise: 1, reference: 'FAKE' })).statusCode).toBe(403);
   });
 
-  it('never pays out more than the balance, even when two payouts race', async () => {
+  it('never records more than is due, even when two receipts race', async () => {
     await deliveredOrder(5);
-    const pay = () =>
-      http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/payouts`, admin, { amountPaise: 190_000, reference: 'UTR-RACE' });
-    const results = await Promise.all([pay(), pay()]);
+    const results = await Promise.all([receive(10_000), receive(10_000)]);
     expect(results.map((r) => r.statusCode).sort()).toEqual([201, 400]);
-    expect((await http.get('/v1/wholesaler/finance', wholesaler.token)).json().balance.balancePaise).toBe(0);
+  });
+
+  it('keeps old orders, made through the platform, as payouts owed to the wholesaler', async () => {
+    const id = await deliveredOrder(5);
+    await t.db.update(orders).set({ direct: false }).where(eq(orders.id, id));
+    const [row] = (await http.get('/v1/admin/finance/wholesalers', admin)).json().items;
+    expect(row).toMatchObject({ owedPaise: 190_000, balancePaise: 190_000, commissionDuePaise: 0 });
+    const payout = (amountPaise: number) =>
+      http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/payouts`, admin, { amountPaise, reference: 'UTR123456' });
+    expect((await payout(190_001)).json()).toMatchObject({ code: 'PAYOUT_EXCEEDS_BALANCE', error: 'The outstanding balance is 1,900 units' });
+    expect((await payout(190_000)).statusCode).toBe(201);
   });
 
   it('settles delivery partner earnings', async () => {
@@ -286,7 +278,7 @@ describe('dashboard and reports', () => {
     const res = await http.get(`/v1/admin/reports/orders.csv?from=${today}&to=${today}`, admin);
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('text/csv; charset=utf-8');
-    expect(res.headers['content-disposition']).toBe(`attachment; filename="partpoint-orders-${today}-to-${today}.csv"`);
+    expect(res.headers['content-disposition']).toBe(`attachment; filename="rabzo-orders-${today}-to-${today}.csv"`);
     const lines = res.body.replace(BOM, '').trim().split('\r\n');
     expect(lines[0]).toMatch(/^Order number,Placed at \(IST\),Status,Retailer/);
     expect(lines).toHaveLength(2);
@@ -308,14 +300,13 @@ describe('dashboard and reports', () => {
     const report = (await http.get(`/v1/wholesaler/reports/sales?from=${today}&to=${today}`, wholesaler.token)).json();
     expect(report).toMatchObject({
       deliveredOrders: 1,
-      // What the wholesaler is paid, never Partpoint's selling price (₹2,000) or margin.
-      goodsPaise: 190_000,
-      commissionPaise: 0,
+      goodsPaise: 200_000,
+      commissionPaise: 10_000,
       netPaise: 190_000,
-      products: [{ name: '20W USB-C Fast Charger', variant: 'White', qty: 5, salesPaise: 190_000 }],
+      products: [{ name: '20W USB-C Fast Charger', variant: 'White', qty: 5, salesPaise: 200_000 }],
     });
     const csv = await http.get(`/v1/wholesaler/reports/sales?from=${today}&to=${today}&format=csv`, wholesaler.token);
-    expect(csv.body).toContain('20W USB-C Fast Charger,White,5,1900.00');
+    expect(csv.body).toContain('20W USB-C Fast Charger,White,5,2000.00');
 
     // Another wholesaler sees nothing of it.
     const other = await signIn(t, 'wholesaler');

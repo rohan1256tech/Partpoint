@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { auditLogs } from '../src/db/schema.js';
+import { auditLogs, productVariants } from '../src/db/schema.js';
 import { pricingProblems, unitPriceFor } from '../src/modules/catalog/pricing.js';
-import { api, catalogProduct, createTestApp, resetDb, signIn, supply, type TestContext } from './helpers.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, type TestContext } from './helpers.js';
 
 // ---------------------------------------------------------------- pure pricing rules
 
@@ -26,9 +26,9 @@ describe('bulk pricing', () => {
   });
 
   it('rejects inconsistent pricing', () => {
-    expect(pricingProblems({ ...v, pricePaise: 13_000 })).toContain('Price cannot be higher than MRP');
-    expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 10_000 }] })[0]).toMatch(/cheaper/);
-    expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 9_000 }, { minQty: 20, pricePaise: 9_500 }] })[0]).toMatch(/cheaper/);
+    expect(pricingProblems({ ...v, pricePaise: 13_000 })).toContain('The rate cannot be higher than the MRP');
+    expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 10_000 }] })[0]).toMatch(/must be lower/);
+    expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 9_000 }, { minQty: 20, pricePaise: 9_500 }] })[0]).toMatch(/must be lower/);
     expect(pricingProblems({ ...v, minOrderQty: 10, slabs: [{ minQty: 10, pricePaise: 9_000 }] })[0]).toMatch(/minimum order/);
     expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 9_000 }, { minQty: 10, pricePaise: 8_000 }] })[0]).toMatch(/Duplicate/);
   });
@@ -39,6 +39,7 @@ describe('bulk pricing', () => {
 let t: TestContext;
 let http: ReturnType<typeof api>;
 let admin: string;
+let shop: { id: string; token: string }; // the wholesaler the products belong to
 let catId: string; // "Mobile Spare Parts" > "Displays"
 let displaysId: string;
 let brandId: string;
@@ -48,6 +49,7 @@ beforeEach(async () => {
   await resetDb(t.db);
   http = api(t);
   admin = (await signIn(t, 'admin')).token;
+  shop = await signIn(t, 'wholesaler', { name: 'Lamington Mobile Hub' });
   catId = (await http.post('/v1/admin/categories', admin, { name: 'Mobile Spare Parts' })).json().id;
   displaysId = (await http.post('/v1/admin/categories', admin, { name: 'Displays', parentId: catId })).json().id;
   brandId = (await http.post('/v1/admin/brands', admin, { name: 'Voltix' })).json().id;
@@ -57,6 +59,7 @@ afterEach(async () => {
 });
 
 const productBody = (over: Record<string, unknown> = {}) => ({
+  wholesalerId: shop.id,
   categoryId: displaysId,
   brandId,
   name: 'Display for Galaxy A15',
@@ -113,22 +116,28 @@ describe('taxonomy', () => {
 describe('the admin catalog', () => {
   it('creates a draft that buyers cannot see until it is published', async () => {
     const buyer = (await signIn(t, 'retailer')).token;
-    const w = await signIn(t, 'wholesaler');
 
-    const created = await http.post('/v1/admin/products', admin, productBody());
+    const created = await http.post(
+      '/v1/admin/products',
+      admin,
+      productBody({
+        variants: [
+          { name: 'Black', mrpPaise: 45_000, pricePaise: 38_000, stockQty: 120 },
+          { name: 'With frame', mrpPaise: 220_000, pricePaise: 180_000, stockQty: 30 },
+        ],
+      }),
+    );
     expect(created.statusCode).toBe(201);
     const p = created.json();
     expect(p).toMatchObject({ status: 'draft', category: { name: 'Displays' }, brand: { name: 'Voltix' } });
-    expect(p.variants[0]).toMatchObject({ name: 'Black', pricePaise: 38_000, stockQty: 0, offers: [], myOffer: null });
+    expect(p.variants[0]).toMatchObject({ name: 'Black', pricePaise: 38_000, stockQty: 120, pendingChange: null });
 
     expect((await http.get(`/v1/products/${p.id}`, buyer)).statusCode).toBe(404);
     expect((await http.get('/v1/products', buyer)).json().items).toHaveLength(0);
-    // Wholesalers only see published products, too.
-    expect((await http.get(`/v1/wholesaler/catalog/${p.id}`, w.token)).statusCode).toBe(404);
+    // Shops compete: a wholesaler never browses the others' products or prices.
+    expect((await http.get('/v1/products', shop.token)).json().code).toBe('WRONG_APP');
 
     await http.post(`/v1/admin/products/${p.id}/publish`, admin);
-    await supply(http, w.token, p.variants[0].id, 34_000, 120);
-    await supply(http, w.token, p.variants[1].id, 160_000, 30);
     const list = (await http.get('/v1/products', buyer)).json();
     expect(list.items).toHaveLength(1);
     expect(list.items[0]).toMatchObject({
@@ -139,11 +148,10 @@ describe('the admin catalog', () => {
       mrpPaise: 45_000,
       totalStock: 150,
       statusReason: null,
-      supplierCount: null,
+      shop: { id: shop.id, name: 'Lamington Mobile Hub' },
     });
     const detail = (await http.get(`/v1/products/${p.id}`, buyer)).json();
-    expect(detail.variants[0]).toMatchObject({ stockQty: 120, offers: null, myOffer: null });
-    expect(JSON.stringify(detail)).not.toMatch(/34000|supplyPrice/);
+    expect(detail.variants[0]).toMatchObject({ stockQty: 120 });
   });
 
   it('is only for the admin', async () => {
@@ -203,28 +211,21 @@ describe('the admin catalog', () => {
     expect(actions.sort()).toEqual(['product.create', 'product.hide', 'product.publish', 'product.publish']);
   });
 
-  it('lists every product with filters, and shows the admin every supplier', async () => {
-    const w1 = await signIn(t, 'wholesaler', { name: 'Lamington Mobile Hub' });
+  it('lists every product with filters, and publishes only a product that has a shop', async () => {
     const w2 = await signIn(t, 'wholesaler');
-    const { productId, variantId } = await catalogProduct(http, admin, productBody());
-    await http.post('/v1/admin/products', admin, productBody({ name: 'Draft thing' }));
-    await supply(http, w1.token, variantId, 34_000, 0);
-    await supply(http, w2.token, variantId, 33_000, 7);
+    await liveProduct({ variants: [{ name: 'Std', mrpPaise: 100, pricePaise: 90, stockQty: 7 }] });
+    const draft = (await http.post('/v1/admin/products', admin, productBody({ name: 'Draft thing', wholesalerId: undefined }))).json();
 
-    expect((await http.get('/v1/admin/products', admin)).json().items).toHaveLength(2);
-    expect((await http.get('/v1/admin/products?status=draft', admin)).json().items[0].name).toBe('Draft thing');
-    expect((await http.get(`/v1/admin/products?wholesalerId=${w1.id}`, admin)).json().items).toHaveLength(1);
-    expect((await http.get('/v1/admin/products?stock=out', admin)).json().items.map((p: { name: string }) => p.name)).toEqual([
-      'Draft thing',
-    ]);
-    const live = (await http.get('/v1/admin/products?status=active', admin)).json().items[0];
-    expect(live.supplierCount).toBe(1); // only w2 has stock
+    const names = async (qs: string) => (await http.get(`/v1/admin/products${qs}`, admin)).json().items.map((p: { name: string }) => p.name);
+    expect(await names('')).toHaveLength(2);
+    expect(await names('?status=draft')).toEqual(['Draft thing']);
+    expect(await names(`?wholesalerId=${shop.id}`)).toEqual(['Display for Galaxy A15']);
+    expect(await names('?stock=out')).toEqual(['Draft thing']);
 
-    const detail = (await http.get(`/v1/admin/products/${productId}`, admin)).json();
-    expect(detail.variants[0].offers).toMatchObject([
-      { wholesalerId: w2.id, supplyPricePaise: 33_000, stockQty: 7, usable: true },
-      { wholesalerId: w1.id, businessName: 'Lamington Mobile Hub', supplyPricePaise: 34_000, stockQty: 0 },
-    ]);
+    expect((await http.post(`/v1/admin/products/${draft.id}/publish`, admin)).json().code).toBe('NO_SHOP');
+    expect((await http.patch(`/v1/admin/products/${draft.id}`, admin, { wholesalerId: w2.id })).statusCode).toBe(200);
+    expect((await http.post(`/v1/admin/products/${draft.id}/publish`, admin)).statusCode).toBe(200);
+    expect((await http.patch(`/v1/admin/products/${draft.id}`, admin, { wholesalerId: shop.id })).json().code).toBe('SHOP_FIXED');
   });
 
   it('issues upload URLs for category images', async () => {
@@ -240,46 +241,89 @@ describe('the admin catalog', () => {
   });
 });
 
-describe('wholesaler stock (supplier offers)', () => {
-  it('lets a wholesaler browse the catalog and set their own price and stock per variant', async () => {
-    const w = await signIn(t, 'wholesaler');
-    const other = await signIn(t, 'wholesaler');
-    const { productId, variantIds } = await catalogProduct(http, admin, productBody());
-    await liveProduct({ name: 'Battery for Redmi Note 12', partNumber: 'BAT-RN12' });
+describe('a wholesaler’s own products', () => {
+  const add = (over: Record<string, unknown> = {}, token = shop.token) =>
+    http.post('/v1/wholesaler/products', token, productBody({ wholesalerId: undefined, ...over }));
 
-    const catalog = (await http.get('/v1/wholesaler/catalog', w.token)).json().items;
-    expect(catalog).toHaveLength(2);
-    expect(catalog.every((p: { myStockQty: number }) => p.myStockQty === 0)).toBe(true);
+  it('waits for approval; the admin can correct it, publish it or say why not', async () => {
+    await http.put('/v1/me/push-token', shop.token, { token: 'wholesaler-device-token-0001' });
+    const buyer = (await signIn(t, 'retailer')).token;
+    const mine = await add();
+    expect(mine.statusCode, mine.body).toBe(201);
+    const p = mine.json();
+    expect(p).toMatchObject({ status: 'pending', shop: { id: shop.id } });
+    expect((await http.get(`/v1/products/${p.id}`, buyer)).statusCode).toBe(404);
+    expect((await http.get('/v1/admin/attention', admin)).json().pendingProducts).toBe(1);
 
-    const res = await http.put(`/v1/wholesaler/catalog/variants/${variantIds[0]}/offer`, w.token, { supplyPricePaise: 34_000, stockQty: 40 });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().variants.find((v: { id: string }) => v.id === variantIds[0]).myOffer).toEqual({
-      supplyPricePaise: 34_000,
-      stockQty: 40,
-      isActive: true,
-    });
-    await supply(http, other.token, variantIds[0] as string, 30_000, 5);
+    const rejected = await http.post(`/v1/admin/products/${p.id}/reject`, admin, { reason: 'Add a clear photo' });
+    expect(rejected.json()).toMatchObject({ status: 'blocked', statusReason: 'Add a clear photo' });
+    // Corrected by the shop: waiting again, then edited and published by the admin.
+    const fixed = await http.patch(`/v1/wholesaler/products/${p.id}`, shop.token, { description: 'OLED, with tools' });
+    expect(fixed.json()).toMatchObject({ status: 'pending', statusReason: null });
+    await http.patch(`/v1/admin/products/${p.id}`, admin, { name: 'Galaxy A15 display (OLED)' });
+    await http.post(`/v1/admin/products/${p.id}/publish`, admin);
+    expect((await http.get(`/v1/products/${p.id}`, buyer)).json().name).toBe('Galaxy A15 display (OLED)');
+    await t.pushes();
+    expect(t.push.titlesFor('wholesaler-device-token-0001')).toHaveLength(2);
 
-    // Each wholesaler sees only their own offer, never anyone else's.
-    const mine = (await http.get(`/v1/wholesaler/catalog/${productId}`, w.token)).json();
-    expect(mine.variants.find((v: { id: string }) => v.id === variantIds[0])).toMatchObject({ myOffer: { stockQty: 40 }, offers: null });
-    expect(JSON.stringify(mine)).not.toMatch(/30000/);
-    const only = (await http.get('/v1/wholesaler/catalog?mine=true', w.token)).json().items;
-    expect(only.map((p: { name: string; myStockQty: number }) => [p.name, p.myStockQty])).toEqual([['Display for Galaxy A15', 40]]);
-    expect((await http.get('/v1/wholesaler/catalog?q=redmi', w.token)).json().items).toHaveLength(1);
+    // Once published, its details are the admin's.
+    expect((await http.patch(`/v1/wholesaler/products/${p.id}`, shop.token, { name: 'Other' })).json().code).toBe('ASK_ADMIN');
+    expect((await http.post(`/v1/admin/products/${p.id}/reject`, admin, { reason: 'x' })).json().code).toBe('NOT_PENDING');
   });
 
-  it('validates offers and keeps them for approved wholesalers only', async () => {
-    const w = (await signIn(t, 'wholesaler')).token;
+  it('belongs to one approved wholesaler: no other shop can see or change it', async () => {
+    const other = (await signIn(t, 'wholesaler')).token;
+    const p = (await add()).json();
+    expect((await http.get(`/v1/wholesaler/products/${p.id}`, other)).statusCode).toBe(404);
+    expect((await http.patch(`/v1/wholesaler/products/${p.id}`, other, { name: 'Taken' })).statusCode).toBe(404);
+    expect((await http.patch(`/v1/wholesaler/products/variants/${p.variants[0].id}`, other, { stockQty: 1 })).statusCode).toBe(404);
+    expect((await http.get('/v1/wholesaler/products', other)).json().items).toEqual([]);
+    expect((await http.get('/v1/wholesaler/products?q=galaxy', shop.token)).json().items).toHaveLength(1);
+    // A body naming another shop does not put the product there.
+    const sneaky = await add({ name: 'Sneaky', wholesalerId: shop.id }, other);
+    if (sneaky.statusCode === 201) expect(sneaky.json().shop.id).not.toBe(shop.id);
+
     const pending = (await signIn(t, 'wholesaler', { status: 'pending' })).token;
-    const retailer = (await signIn(t, 'retailer')).token;
-    const { variantId } = await catalogProduct(http, admin, productBody());
-    const url = `/v1/wholesaler/catalog/variants/${variantId}/offer`;
-    expect((await http.put(url, w, { supplyPricePaise: 0, stockQty: 1 })).statusCode).toBe(400);
-    expect((await http.put(url, w, { supplyPricePaise: 100, stockQty: -1 })).statusCode).toBe(400);
-    expect((await http.put(url, pending, { supplyPricePaise: 100, stockQty: 1 })).json().code).toBe('ACCOUNT_PENDING');
-    expect((await http.put(url, retailer, { supplyPricePaise: 100, stockQty: 1 })).statusCode).toBe(403);
-    expect((await http.put(`/v1/wholesaler/catalog/variants/${crypto.randomUUID()}/offer`, w, { supplyPricePaise: 100, stockQty: 1 })).statusCode).toBe(404);
+    expect((await add({}, pending)).json().code).toBe('ACCOUNT_PENDING');
+    expect((await add({}, (await signIn(t, 'retailer')).token)).statusCode).toBe(403);
+  });
+
+  it('applies less stock at once, and more stock or a new price after approval', async () => {
+    const { variantId } = await catalogProduct(http, admin, productBody({ variants: [{ name: 'Std', mrpPaise: 50_000, pricePaise: 40_000, stockQty: 10 }] }));
+    const change = async (body: object) => {
+      const res = await http.patch(`/v1/wholesaler/products/variants/${variantId}`, shop.token, body);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().variants[0];
+    };
+    const waiting = async () => (await http.get('/v1/admin/stock-changes', admin)).json().items;
+    const decide = (id: string, what: string, body: object = {}) => http.post(`/v1/admin/stock-changes/${id}/${what}`, admin, body);
+
+    expect(await change({ stockQty: 4 })).toMatchObject({ stockQty: 4, pendingChange: null });
+    expect(await change({ stockQty: 30 })).toMatchObject({ stockQty: 4, pendingChange: { addStock: 26 } });
+    const [first] = await waiting();
+    expect(await change({ pricePaise: 45_000 })).toMatchObject({ pricePaise: 40_000, pendingChange: { addStock: 26, newPricePaise: 45_000 } });
+    // The admin still had the earlier request on screen: it cannot be approved any more.
+    expect((await decide(first.id, 'approve')).json().code).toBe('CHANGE_NOT_WAITING');
+
+    // 3 pieces sell while the request waits: they are not brought back by the approval.
+    await t.db.update(productVariants).set({ stockQty: 1 }).where(eq(productVariants.id, variantId));
+    const items = await waiting();
+    expect(items).toHaveLength(1);
+    const both = await Promise.all([decide(items[0].id, 'approve'), decide(items[0].id, 'approve')]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const [v] = await t.db.select().from(productVariants).where(eq(productVariants.id, variantId));
+    expect(v).toMatchObject({ stockQty: 27, pricePaise: 45_000 });
+
+    await change({ stockQty: 100 });
+    const [last] = await waiting();
+    expect((await http.post(`/v1/admin/stock-changes/${last.id}/approve`, shop.token, {})).statusCode).toBe(403);
+    expect((await decide(last.id, 'reject')).statusCode).toBe(400); // reason required
+    expect((await decide(last.id, 'reject', { reason: 'Send the purchase bill' })).statusCode).toBe(200);
+    expect((await http.get('/v1/wholesaler/products/changes?status=done', shop.token)).json().items[0]).toMatchObject({
+      status: 'rejected',
+      reason: 'Send the purchase bill',
+    });
+    expect((await http.patch(`/v1/wholesaler/products/variants/${variantId}`, shop.token, { pricePaise: 60_000 })).json().code).toBe('INVALID_PRICING');
   });
 });
 
@@ -341,7 +385,7 @@ describe('product images', () => {
     try {
       const a = (await signIn(bare, 'admin')).token;
       const cat = (await api(bare).post('/v1/admin/categories', a, { name: `Cat ${Math.random()}` })).json().id;
-      const p = (await api(bare).post('/v1/admin/products', a, productBody({ categoryId: cat, brandId: null }))).json();
+      const p = (await api(bare).post('/v1/admin/products', a, productBody({ categoryId: cat, brandId: null, wholesalerId: undefined }))).json();
       const res = await api(bare).post(`/v1/admin/products/${p.id}/images/upload-url`, a, {
         contentType: 'image/webp',
         sizeBytes: 10,

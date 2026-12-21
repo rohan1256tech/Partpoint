@@ -71,7 +71,12 @@ data class Job(
     val items: List<JobItem> = emptyList(),
     val deliveryAccepted: Boolean = false,
     val deliveredAt: String? = null,
-    /** What the rider earns for this delivery (set by the admin when forwarding). */
+    /** What the rider takes at the door for the wholesaler, on orders that settle on delivery. */
+    val collectPaise: Long? = null,
+    val collectedAt: String? = null,
+    /** From the shop to the door, when both places are known. */
+    val distanceKm: Double? = null,
+    /** What the rider gets for this delivery. */
     val riderPayPaise: Long? = null,
     val createdAt: String,
 ) {
@@ -79,22 +84,24 @@ data class Job(
     val isOffer get() = status == "assigned" && !deliveryAccepted
 }
 
-/** A packed order no rider has taken yet (backend OpenJob): areas only until it is taken. */
-@Serializable data class JobArea(val businessName: String? = null, val city: String, val pincode: String)
+/** A packed order no rider has taken yet: full addresses, but names and phone numbers only once it is taken. */
 @Serializable
 data class OpenJob(
     val id: String,
     val orderNumber: String,
     val itemCount: Int,
-    val pickup: JobArea,
-    val drop: JobArea,
+    val pickup: Place,
+    val drop: Place,
+    val distanceKm: Double? = null,
+    val collectPaise: Long? = null,
     val earningPaise: Long = 0,
     val readySince: String,
 )
 @Serializable data class OpenJobs(val items: List<OpenJob>)
 
 @Serializable data class Availability(val isAvailable: Boolean)
-@Serializable data class OtpBody(val otp: String)
+/** [collected]: the rider confirms they took what the shop had to settle at the door. */
+@Serializable data class DeliverBody(val otp: String, val collected: Boolean = false)
 @Serializable data class DeclineBody(val reason: String? = null)
 
 @Serializable
@@ -110,6 +117,11 @@ data class Earnings(
     val deliveredCount: Int = 0,
     val recent: List<Earning> = emptyList(),
 )
+
+@Serializable data class ShopName(val id: String, val name: String, val city: String = "")
+@Serializable data class Collection(val orderId: String, val orderNumber: String, val amountPaise: Long, val collectedAt: String, val shop: ShopName)
+/** What the rider took at doors and has not handed to the wholesaler yet. */
+@Serializable data class Collections(val totalPaise: Long = 0, val items: List<Collection> = emptyList())
 
 @Serializable data class RiderProfile(val vehicleType: String? = null, val vehicleNumber: String? = null, val isAvailable: Boolean = false)
 @Serializable data class RiderMe(val id: String, val name: String, val phone: String? = null, val profile: RiderProfile? = null)
@@ -132,9 +144,10 @@ interface DeliveryApi {
     @POST("v1/delivery/orders/{id}/decline") suspend fun decline(@Path("id") id: String, @Body body: DeclineBody)
     @POST("v1/delivery/orders/{id}/pickup") suspend fun pickup(@Path("id") id: String): Job
     @POST("v1/delivery/orders/{id}/out-for-delivery") suspend fun outForDelivery(@Path("id") id: String): Job
-    @POST("v1/delivery/orders/{id}/deliver") suspend fun deliver(@Path("id") id: String, @Body body: OtpBody): Job
+    @POST("v1/delivery/orders/{id}/deliver") suspend fun deliver(@Path("id") id: String, @Body body: DeliverBody): Job
 
     @GET("v1/delivery/earnings") suspend fun earnings(): Earnings
+    @GET("v1/delivery/collections") suspend fun collections(): Collections
 }
 
 @Module

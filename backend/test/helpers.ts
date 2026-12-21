@@ -168,7 +168,7 @@ export async function signIn(
   if (role === 'retailer') await t.db.insert(retailerProfiles).values({ userId: id, shopName: `Shop ${seq}` });
   if (role === 'delivery') {
     await t.db.update(users).set({ phone: `+9190000${String(10000 + seq).slice(-5)}` }).where(eq(users.id, id));
-    await t.db.insert(deliveryProfiles).values({ userId: id, vehicleType: 'bike', isAvailable: true });
+    await t.db.insert(deliveryProfiles).values({ userId: id, vehicleType: 'bike', vehicleNumber: 'MH12AB1234', isAvailable: true });
   }
 
   const app = role === 'admin' ? 'admin' : role === 'delivery' ? 'delivery' : 'partpoint';
@@ -215,13 +215,13 @@ export async function resetDb(db: Database): Promise<void> {
 type Http = ReturnType<typeof api>;
 
 /**
- * Creates and publishes a catalog product as the admin. Returns its id and variant ids, in the
+ * Creates and publishes a product in a wholesaler's shop, as the admin. Returns its id and variant ids, in the
  * order the variants were given.
  */
 export async function catalogProduct(
   http: Http,
   adminToken: string,
-  body: Record<string, unknown> & { variants: Record<string, unknown>[] },
+  body: Record<string, unknown> & { wholesalerId: string; variants: Record<string, unknown>[] },
 ): Promise<{ productId: string; variantIds: string[]; variantId: string }> {
   const res = await http.post('/v1/admin/products', adminToken, body);
   if (res.statusCode !== 201) throw new Error(`catalogProduct: ${res.statusCode} ${res.body}`);
@@ -233,15 +233,10 @@ export async function catalogProduct(
   return { productId: p.id, variantIds, variantId: variantIds[0] as string };
 }
 
-/** A wholesaler offers stock of a variant at a supply price. */
-export async function supply(http: Http, wholesalerToken: string, variantId: string, supplyPricePaise: number, stockQty: number) {
-  const res = await http.put(`/v1/wholesaler/catalog/variants/${variantId}/offer`, wholesalerToken, { supplyPricePaise, stockQty });
-  if (res.statusCode !== 200) throw new Error(`supply: ${res.statusCode} ${res.body}`);
-}
-
-/** The admin forwards a whole order to one wholesaler. */
-export async function forward(http: Http, adminToken: string, orderId: string, wholesalerId: string) {
-  const res = await http.post(`/v1/admin/orders/${orderId}/forward`, adminToken, { wholesalerId });
-  if (res.statusCode !== 200) throw new Error(`forward: ${res.statusCode} ${res.body}`);
-  return res.json();
+/** Accepts and packs an order as its shop. */
+export async function pack(http: Http, wholesalerToken: string, orderId: string) {
+  for (const step of ['accept', 'pack']) {
+    const res = await http.post(`/v1/wholesaler/orders/${orderId}/${step}`, wholesalerToken);
+    if (res.statusCode !== 200) throw new Error(`${step}: ${res.statusCode} ${res.body}`);
+  }
 }

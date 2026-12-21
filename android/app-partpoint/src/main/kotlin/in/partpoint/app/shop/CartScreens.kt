@@ -37,6 +37,12 @@ import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.outlined.ShoppingCart
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.lifecycle.SavedStateHandle
+import `in`.partpoint.app.GeoPoint
+import `in`.partpoint.app.ShopLocationField
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -84,7 +90,7 @@ import `in`.partpoint.core.ui.PrimaryButton
 import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
-import `in`.partpoint.core.ui.rupees
+import `in`.partpoint.core.ui.units
 import `in`.partpoint.core.ui.partIcon
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,9 +114,10 @@ class CartViewModel @Inject constructor(val store: CartStore) : ViewModel() {
     }
 
     fun refresh(pull: Boolean = true) = act(pull) { store.refresh() }
+    /** Stock and rates move while the cart is open. */
+    fun refreshQuietly() = viewModelScope.launch { runCatching { store.refresh() } }
     fun setQty(variantId: String, qty: Int) = act { store.setQty(variantId, qty) }
     fun remove(variantId: String) = act { store.remove(variantId) }
-    fun applyCoupon(code: String?) = act { store.applyCoupon(code) }
     fun dismissError() {
         _error.value = null
     }
@@ -137,13 +144,13 @@ private fun issueText(line: CartLine): String? = when (line.issue) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CartScreen(onBrowse: () -> Unit, onProduct: (String) -> Unit, onCheckout: () -> Unit, vm: CartViewModel = hiltViewModel()) {
+fun CartScreen(onBrowse: () -> Unit, onProduct: (String) -> Unit, onShop: (String) -> Unit, onCheckout: (shopId: String) -> Unit, vm: CartViewModel = hiltViewModel()) {
     val cart by vm.store.cart.collectAsStateWithLifecycle()
-    val coupon by vm.store.couponCode.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 30_000) { vm.refreshQuietly() }
     LaunchedEffect(error) {
         error?.let {
             snackbar.showSnackbar(it)
@@ -154,53 +161,64 @@ fun CartScreen(onBrowse: () -> Unit, onProduct: (String) -> Unit, onCheckout: ()
     Scaffold(
         topBar = { TopAppBar(title = { Text(if (cart.itemCount > 0) "Cart (${cart.itemCount})" else "Cart") }) },
         snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = {
-            if (cart.lines.isNotEmpty()) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 12.dp) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(rupees(cart.totalPaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Text("Total incl. GST and delivery", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Button(onClick = onCheckout, enabled = cart.canCheckout, modifier = Modifier.height(52.dp)) { Text("Checkout") }
-                    }
-                }
-            }
-        },
     ) { padding ->
         when {
             !loaded -> LoadingScreen()
             cart.lines.isEmpty() -> Column(Modifier.padding(padding)) {
-                MessageState(Icons.Outlined.ShoppingCart, "Your cart is empty", "Add displays, batteries, chargers and more at wholesale prices.", "Start shopping" to onBrowse)
+                MessageState(Icons.Outlined.ShoppingCart, "Your cart is empty", "Visit a wholesaler's shop and add the parts you need.", "Visit the shops" to onBrowse)
             }
             else -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { vm.refresh() }, modifier = Modifier.padding(padding)) {
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize()) {
-                    items(cart.lines, key = { it.variantId }) { line -> LineCard(line, vm, onProduct) }
-                    if (cart.belowMinOrder) {
-                        item {
-                            SectionCard(highlight = true) {
-                                Text(
-                                    "Add ${rupees((cart.minOrderPaise - cart.subtotalPaise).coerceAtLeast(0))} more to place your order",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                androidx.compose.material3.LinearProgressIndicator(
-                                    progress = { (cart.subtotalPaise.toFloat() / cart.minOrderPaise.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                                    color = `in`.partpoint.core.ui.BrandColors.Green,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().height(8.dp),
-                                )
-                                Text("Minimum order is ${rupees(cart.minOrderPaise)}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                    if (cart.shops.size > 1) {
+                        item { NoticeBanner("Your cart has parts from ${cart.shops.size} shops. Each shop gets its own order.") }
                     }
-                    item { CouponBox(coupon, cart, vm::applyCoupon) }
-                    item { Totals(cart) }
-                    if (!cart.canCheckout) {
-                        item { NoticeBanner("Fix the items marked above to continue.", tone = Tone.Error) }
+                    cart.shops.forEach { shop ->
+                        item(key = "head-" + shop.id) { ShopHeading(shop, onShop) }
+                        items(cart.lines.filter { it.shopId == shop.id }, key = { it.variantId }) { line -> LineCard(line, vm, onProduct) }
+                        item(key = "foot-" + shop.id) { ShopFooter(shop, cart.minOrderPaise, onShop) { onCheckout(shop.id) } }
                     }
+                    // Old items whose shop is gone can only be removed.
+                    items(cart.lines.filter { l -> cart.shops.none { it.id == l.shopId } }, key = { it.variantId }) { line -> LineCard(line, vm, onProduct) }
                 }
             }
+        }
+    }
+}
+
+/** Whose shop the parts below come from. */
+@Composable
+private fun ShopHeading(shop: CartShop, onShop: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Visit the shop") { onShop(shop.id) }.padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Storefront, null, tint = `in`.partpoint.core.ui.BrandColors.Orange, modifier = Modifier.size(22.dp))
+        Text(shop.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).weight(1f))
+        Text("Add more", style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/** One shop's total, how far it is from the smallest order, and its own checkout. */
+@Composable
+private fun ShopFooter(shop: CartShop, minOrderPaise: Long, onShop: (String) -> Unit, onCheckout: () -> Unit) {
+    SectionCard(highlight = shop.belowMinOrder) {
+        BillRow("Total from this shop", units(shop.subtotalPaise), emphasis = true)
+        if (shop.belowMinOrder) {
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { (shop.subtotalPaise.toFloat() / minOrderPaise.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                color = `in`.partpoint.core.ui.BrandColors.Green,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().height(8.dp),
+            )
+            Text(
+                "Add ${units((minOrderPaise - shop.subtotalPaise).coerceAtLeast(0))} more from this shop. The smallest order is ${units(minOrderPaise)} per shop.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SecondaryButton(onClick = { onShop(shop.id) }, modifier = Modifier.fillMaxWidth()) { Text("Add more parts") }
+        } else {
+            if (!shop.canCheckout) Text("Fix the items marked above to continue.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            PrimaryButton("Order from ${shop.name}", onClick = onCheckout, enabled = shop.canCheckout)
         }
     }
 }
@@ -231,12 +249,12 @@ private fun LineCard(line: CartLine, vm: CartViewModel, onProduct: (String) -> U
                         Icon(Icons.Outlined.Delete, contentDescription = "Remove ${line.productName}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text("${line.variantName} · ${rupees(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${line.variantName} · ${units(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 issueText(line)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     QtyStepper(line.qty, { vm.setQty(line.variantId, it) }, min = line.minOrderQty.coerceAtLeast(1), max = line.stockQty.coerceAtLeast(line.qty))
                     Spacer(Modifier.weight(1f))
-                    Text(rupees(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(units(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -267,7 +285,7 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
             }
         }
         when {
-            cart.coupon != null -> NoticeBanner("You save ${rupees(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
+            cart.coupon != null -> NoticeBanner("You save ${units(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
             cart.couponError != null && applied != null -> Text(cart.couponError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -275,62 +293,62 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
 
 @Composable
 private fun Totals(cart: Cart) {
-    SectionCard(title = "Bill details", icon = Icons.Outlined.Receipt) {
-        BillRow("Items (${cart.itemCount})", rupees(cart.subtotalPaise))
-        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + rupees(cart.discountPaise), valueColor = SavingGreen)
-        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else rupees(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
+    SectionCard(title = "Units summary", icon = Icons.Outlined.Receipt) {
+        BillRow("Items (${cart.itemCount})", units(cart.subtotalPaise))
+        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + units(cart.discountPaise), valueColor = SavingGreen)
+        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else units(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
         CardDivider()
-        BillRow("To pay", rupees(cart.totalPaise), emphasis = true)
-        Text("Prices include GST. A GST invoice comes with your order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-fun MoneyRow(label: String, paise: Long, bold: Boolean = false, freeWhenZero: Boolean = false, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified) {
-    Row {
-        Text(label, style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Text(
-            if (freeWhenZero && paise == 0L) "Free" else rupees(paise),
-            style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold) FontWeight.Bold else null,
-            color = if (freeWhenZero && paise == 0L) SavingGreen else color,
-        )
+        BillRow("Total", units(cart.totalPaise), emphasis = true)
+        Text("1 unit = ₹1. Rates include GST, and a GST invoice comes with your order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 // ------------------------------------------------------------------------------------- checkout
 
-/** [payLater] is null when it could not be checked; normal payment still works. */
-data class CheckoutData(val addresses: List<Address>, val payLater: PayLaterQuote?)
+/** One shop's part of the cart. [later] is null when Settle Later could not be checked; the other ways still work. */
+data class CheckoutData(val shop: CartShop, val cart: Cart, val addresses: List<Address>, val later: PayLaterQuote?, val coupon: String? = null)
+
+/** How the order is settled. Nothing is taken inside the app. */
+enum class Settle(val wire: String) { ON_DELIVERY("on_delivery"), DIRECT("normal"), LATER("pay_later") }
+
 
 @HiltViewModel
-class CheckoutViewModel @Inject constructor(private val api: ShopApi, val cart: CartStore) : LoadingViewModel<CheckoutData>() {
-    /** One key per checkout screen: a retry after a timeout returns the same orders, never duplicates. */
+class CheckoutViewModel @Inject constructor(private val api: ShopApi, private val store: CartStore, handle: SavedStateHandle) : LoadingViewModel<CheckoutData>() {
+    private val shopId: String = checkNotNull(handle["shopId"])
+
+    /** One key per checkout screen: a retry after a timeout returns the same order, never a second one. */
     private val idempotencyKey = "android-${UUID.randomUUID()}"
+    private var coupon: String? = null
 
     init {
         reload()
     }
 
-    override suspend fun fetch() = CheckoutData(api.addresses().items, quote())
+    override suspend fun fetch(): CheckoutData = coroutineScope {
+        val cart = async { api.cart(coupon, shopId) }
+        val addresses = async { api.addresses().items }
+        val later = async { quote() }
+        val c = cart.await()
+        val shop = c.shops.firstOrNull() ?: throw ApiException.Http(404, "CART_EMPTY", "Nothing from this shop is in your cart any more.")
+        CheckoutData(shop, c, addresses.await(), later.await(), coupon)
+    }
 
     private suspend fun quote(): PayLaterQuote? = try {
-        apiCall { api.payLaterQuote(cart.couponCode.value) }
+        apiCall { api.payLaterQuote(shopId, coupon) }
     } catch (_: ApiException) {
         null
     }
 
-    /** After Pay Later was refused, show the current terms or the reason. */
-    suspend fun refreshQuote() {
-        val fresh = quote()
-        update { it.copy(payLater = fresh) }
+    fun applyCoupon(code: String?) {
+        coupon = code?.trim()?.uppercase()?.ifEmpty { null }
+        reload()
     }
 
-    /** Places the order with Sakshay Connect; returns it for the confirmation screen. */
-    suspend fun place(addressId: String, payLaterDays: Int?): PlacedOrder {
-        val method = if (payLaterDays == null) "normal" else "pay_later"
-        val placed = apiCall { api.placeOrder(PlaceOrderBody(addressId, idempotencyKey, cart.couponCode.value, method, payLaterDays)) }
-        cart.clearLocal()
+    /** Sends the order to the shop; returns it for the confirmation screen. */
+    suspend fun place(addressId: String, settle: Settle, payLaterDays: Int?): PlacedOrder {
+        val body = PlaceOrderBody(shopId, addressId, idempotencyKey, coupon, settle.wire, payLaterDays.takeIf { settle == Settle.LATER })
+        val placed = apiCall { api.placeOrder(body) }
+        runCatching { store.refresh() } // parts from other shops stay in the cart
         return placed.orders.first()
     }
 
@@ -343,12 +361,11 @@ class CheckoutViewModel @Inject constructor(private val api: ShopApi, val cart: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: CheckoutViewModel = hiltViewModel()) {
+fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder, shopName: String) -> Unit, vm: CheckoutViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val cart by vm.cart.cart.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var wantsPayLater by rememberSaveable { mutableStateOf(false) }
+    var wanted by rememberSaveable { mutableStateOf<Settle?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -356,7 +373,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Checkout") },
+                title = { Text((state as? Load.Ready)?.data?.shop?.let { "Order from ${it.name}" } ?: "Checkout", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") } },
             )
         },
@@ -366,9 +383,16 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
             is Load.Failed -> `in`.partpoint.core.ui.ErrorState(s.message) { vm.reload() }
             is Load.Ready -> {
                 val addresses = s.data.addresses
-                val quote = s.data.payLater
-                val payLaterDays = quote?.takeIf { it.allowed }?.dueDays
-                val payLater = wantsPayLater && payLaterDays != null
+                val cart = s.data.cart
+                val shop = s.data.shop
+                val laterDays = s.data.later?.takeIf { it.allowed }?.dueDays
+                val possible = buildSet {
+                    add(Settle.DIRECT)
+                    if (shop.onDelivery) add(Settle.ON_DELIVERY)
+                    if (laterDays != null) add(Settle.LATER)
+                }
+                // Until the retailer chooses: on delivery where the shop allows it, else directly.
+                val settle = wanted?.takeIf { it in possible } ?: if (shop.onDelivery) Settle.ON_DELIVERY else Settle.DIRECT
                 LaunchedEffect(addresses) { if (selected == null) selected = (addresses.firstOrNull { it.isDefault } ?: addresses.firstOrNull())?.id }
                 Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -377,10 +401,10 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                             val on = a.id == selected
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = if (on) `in`.partpoint.core.ui.BrandColors.YellowSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                color = if (on) `in`.partpoint.core.ui.BrandColors.OrangeSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
                                 border = androidx.compose.foundation.BorderStroke(
                                     if (on) 2.dp else 1.dp,
-                                    if (on) `in`.partpoint.core.ui.BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    if (on) `in`.partpoint.core.ui.BrandColors.Orange else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                                 ),
                                 modifier = Modifier.fillMaxWidth().selectable(selected = on, role = Role.RadioButton) { selected = a.id },
                             ) {
@@ -409,20 +433,25 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                             }
                         }
                         item { CheckoutStep(2, "Order summary") }
+                        item { CouponBox(s.data.coupon, cart, vm::applyCoupon) }
                         item { Totals(cart) }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CheckoutStep(3, "How do you want to pay?")
-                                PaymentChoice("Pay normally", "Pay on delivery or as agreed with Sakshay Connect.", selected = !payLater, enabled = true) { wantsPayLater = false }
-                                PaymentChoice(
-                                    "Pay later",
-                                    when {
-                                        payLaterDays != null -> "Pay Sakshay Connect within $payLaterDays days of delivery."
-                                        else -> quote?.reason ?: "Pay Later could not be checked. Go back and try again to use it."
-                                    },
-                                    selected = payLater,
-                                    enabled = payLaterDays != null,
-                                ) { wantsPayLater = true }
+                                CheckoutStep(3, "How do you want to settle?")
+                                if (shop.onDelivery) {
+                                    SettleChoice("Settle on delivery", "Hand ${units(cart.totalPaise)} to the delivery partner when your parts arrive. They pass it to ${shop.name}.", selected = settle == Settle.ON_DELIVERY, enabled = true) { wanted = Settle.ON_DELIVERY }
+                                }
+                                SettleChoice("Settle directly with the shop", "You and ${shop.name} agree how. Nothing to hand to the delivery partner.", selected = settle == Settle.DIRECT, enabled = true) { wanted = Settle.DIRECT }
+                                val later = s.data.later
+                                // Shops this retailer has no such agreement with don't need the choice at all.
+                                if (laterDays != null || later?.reason != null) {
+                                    SettleChoice(
+                                        "Settle later",
+                                        if (laterDays != null) "Settle with ${shop.name} within $laterDays days of delivery." else later?.reason.orEmpty(),
+                                        selected = settle == Settle.LATER,
+                                        enabled = laterDays != null,
+                                    ) { wanted = Settle.LATER }
+                                }
                             }
                         }
                     }
@@ -430,7 +459,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                         Column(Modifier.navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ErrorText(error)
                             PrimaryButton(
-                                (if (payLater) "Place Pay Later order" else "Place order") + " · ${rupees(cart.totalPaise)}",
+                                "Send order · ${units(cart.totalPaise)}",
                                 enabled = selected != null && cart.canCheckout,
                                 loading = busy,
                                 onClick = {
@@ -439,10 +468,11 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder) -> Unit, vm: Chec
                                         busy = true
                                         error = null
                                         try {
-                                            onPlaced(vm.place(addressId, if (payLater) payLaterDays else null))
+                                            onPlaced(vm.place(addressId, settle, laterDays), shop.name)
                                         } catch (e: ApiException) {
                                             error = e.message
-                                            if (e is ApiException.Http && e.code.startsWith("PAY_LATER")) vm.refreshQuote()
+                                            // What the shop offers, its stock or its rates changed: show the current ones.
+                                            if (e is ApiException.Http && e.status in 400..499) vm.reload()
                                         } finally {
                                             busy = false
                                         }
@@ -470,6 +500,8 @@ fun AddressForm(initial: Address? = null, onSave: suspend (AddressInput) -> Unit
     var city by rememberSaveable { mutableStateOf(initial?.city ?: "") }
     var stateName by rememberSaveable { mutableStateOf(initial?.state ?: "Maharashtra") }
     var pincode by rememberSaveable { mutableStateOf(initial?.pincode ?: "") }
+    // Only a place found just now is sent; the server keeps the saved one while the address stays the same.
+    var located by remember { mutableStateOf<GeoPoint?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -491,6 +523,7 @@ fun AddressForm(initial: Address? = null, onSave: suspend (AddressInput) -> Unit
                 }
             }
             Field("State", stateName, KeyboardCapitalization.Words) { stateName = it }
+            ShopLocationField(located ?: initial?.takeIf { it.hasLocation && it.line1 == line1.trim() && it.city == city.trim() && it.pincode == pincode }?.let { GeoPoint(it.latitude ?: 0.0, it.longitude ?: 0.0) }) { located = it }
             ErrorText(error)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onCancel != null) SecondaryButton(onClick = onCancel) { Text("Cancel") }
@@ -511,6 +544,8 @@ fun AddressForm(initial: Address? = null, onSave: suspend (AddressInput) -> Unit
                                         city = city.trim(),
                                         state = stateName.trim(),
                                         pincode = pincode,
+                                        latitude = located?.latitude,
+                                        longitude = located?.longitude,
                                         isDefault = initial?.isDefault ?: false,
                                     ),
                                 )
@@ -551,29 +586,29 @@ private fun Field(
 
 /** Shown after placing the order. */
 @Composable
-fun OrderPlacedScreen(orderNumber: String, totalPaise: Long, onViewOrders: () -> Unit, onContinue: () -> Unit) {
+fun OrderPlacedScreen(orderNumber: String, totalPaise: Long, shopName: String, onViewOrder: () -> Unit, onContinue: () -> Unit) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Surface(shape = androidx.compose.foundation.shape.CircleShape, color = SavingGreen.copy(alpha = 0.14f)) {
                 Icon(Icons.Outlined.CheckCircle, null, tint = SavingGreen, modifier = Modifier.padding(18.dp).size(64.dp))
             }
-            Text("Order placed", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 20.dp))
+            Text("Order sent to $shopName", textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 20.dp))
             Text(
-                "$orderNumber · ${rupees(totalPaise)}",
+                "$orderNumber · ${units(totalPaise)}",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 6.dp),
             )
             Text(
-                "Sakshay Connect is confirming stock and will pack your order. We will notify you at every step, and you get a delivery code when it is on the way.",
+                "The shop will accept your order and pack it. We tell you at every step, and you get a delivery code when it is on the way.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.padding(top = 10.dp),
             )
             Spacer(Modifier.height(28.dp))
-            PrimaryButton("Track my order", onClick = onViewOrders)
-            TextButton(onClick = onContinue) { Text("Continue shopping") }
+            PrimaryButton("Track my order", onClick = onViewOrder)
+            TextButton(onClick = onContinue) { Text("Back to the shops") }
         }
     }
 }
@@ -584,7 +619,7 @@ private fun CheckoutStep(n: Int, title: String) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (n > 1) 8.dp else 0.dp)) {
         Surface(shape = androidx.compose.foundation.shape.CircleShape, color = `in`.partpoint.core.ui.BrandColors.Ink, modifier = Modifier.size(26.dp)) {
             Box(contentAlignment = Alignment.Center) {
-                Text("$n", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+                Text("$n", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
             }
         }
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 10.dp))

@@ -31,35 +31,16 @@ class CartStore @Inject constructor(private val api: ShopApi) {
     private val mutex = Mutex()
     private val _cart = MutableStateFlow(Cart())
     val cart: StateFlow<Cart> = _cart.asStateFlow()
-    private val _couponCode = MutableStateFlow<String?>(null)
-    val couponCode: StateFlow<String?> = _couponCode.asStateFlow()
 
-    suspend fun refresh() = mutex.withLock { _cart.value = apiCall { api.cart(_couponCode.value) } }
+    suspend fun refresh() = mutex.withLock { _cart.value = apiCall { api.cart() } }
 
     suspend fun setQty(variantId: String, qty: Int) = mutex.withLock {
-        settle(apiCall { api.setQty(variantId, QtyBody(qty)) })
+        _cart.value = apiCall { api.setQty(variantId, QtyBody(qty)) }
     }
 
     suspend fun remove(variantId: String) = mutex.withLock {
-        settle(apiCall { api.removeLine(variantId) })
-    }
-
-    /** Updates return the cart without the coupon applied; refetch only when a coupon is in use. */
-    private suspend fun settle(updated: Cart) {
-        _cart.value = if (_couponCode.value == null) updated else apiCall { api.cart(_couponCode.value) }
-    }
-
-    /** Applies a coupon; the cart reports whether it is valid (couponError). */
-    suspend fun applyCoupon(code: String?) = mutex.withLock {
-        _couponCode.value = code?.trim()?.uppercase()?.ifEmpty { null }
-        _cart.value = apiCall { api.cart(_couponCode.value) }
+        _cart.value = apiCall { api.removeLine(variantId) }
     }
 
     fun qtyOf(variantId: String): Int = _cart.value.lines.firstOrNull { it.variantId == variantId }?.qty ?: 0
-
-    /** After a successful order the server empties the cart. */
-    fun clearLocal() {
-        _cart.value = Cart()
-        _couponCode.value = null
-    }
 }

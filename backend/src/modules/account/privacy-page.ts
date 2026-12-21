@@ -26,7 +26,7 @@ export function privacyPage(o: PrivacyPageOptions): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Privacy policy · Sakshay Connect</title>
+<title>Privacy policy · Rabzo</title>
 <style>
   :root { color-scheme: light dark; --fg: #1a1a1a; --muted: #4d4d4d; --bg: #fff; --line: #e3e3e3; --link: #1f6fd1; }
   @media (prefers-color-scheme: dark) { :root { --fg: #ececec; --muted: #b5b5b5; --bg: #141414; --line: #2e2e2e; --link: #8db8f2; } }
@@ -49,12 +49,12 @@ export function privacyPage(o: PrivacyPageOptions): string {
 <body>
 <main>
   <h1>Privacy policy</h1>
-  <p class="meta">For the <strong>Sakshay Connect</strong> and <strong>Sakshay Connect Delivery</strong> Android apps and the services behind them.
+  <p class="meta">For the <strong>Rabzo</strong> and <strong>Rabzo Delivery</strong> Android apps and the services behind them.
      Version ${version}.</p>
 
-  <p>Sakshay Connect is a business-to-business marketplace for mobile phone spare parts and accessories. Retailers
-     order from Sakshay Connect's catalog, Sakshay Connect passes each order to a wholesaler that has the stock, and delivery
-     partners take the goods from the wholesaler to the retailer. This policy explains what
+  <p>Rabzo is a business-to-business marketplace for mobile phone spare parts and accessories. Wholesalers
+     open shops on Rabzo, retailers order directly from those shops, and delivery partners take the goods
+     from the wholesaler to the retailer. This policy explains what
      personal data we collect, why, who sees it, how long we keep it, and your rights under India's
      Digital Personal Data Protection Act, 2023.</p>
   <p>The business responsible for your data (the "Data Fiduciary") is <strong>${name}</strong>, ${address}.</p>
@@ -65,20 +65,23 @@ export function privacyPage(o: PrivacyPageOptions): string {
     <tr><td>Name, mobile number, email address (if you use one) and a password (stored only as a secure hash)</td><td>To create your account, sign you in and contact you about your orders</td></tr>
     <tr><td>Shop or business name, GSTIN (optional), business address (wholesalers), vehicle type and number (delivery partners)</td><td>To check that accounts belong to real businesses, and for GST invoices</td></tr>
     <tr><td>Delivery addresses with a contact name and phone number</td><td>To deliver your orders</td></tr>
-    <tr><td>Orders, invoices, payments recorded, delivery status, ratings and reviews</td><td>To run the marketplace, issue GST invoices, settle payments to sellers and riders, and resolve disputes</td></tr>
-    <tr><td>Pay Later accounts: credit limit, bills, due dates and payments</td><td>To offer Pay Later and keep payment records. The wholesaler fulfilling a Pay Later order also sees that order's bill and payment status</td></tr>
-    <tr><td>The stock and supply prices that wholesalers enter</td><td>To choose which wholesaler fulfils each order</td></tr>
+    <tr><td>The location of your shop (latitude and longitude), only if you allow it when the app asks while you are in the shop</td><td>To show nearby shops, and to guide the delivery partner to the right place</td></tr>
+    <tr><td>Orders, invoices, payments recorded, delivery status, ratings and reviews</td><td>To run the marketplace, issue GST invoices, keep track of what was settled between shops, riders and us, and resolve disputes</td></tr>
+    <tr><td>Shop pairs and Settle Later: limit, bills, due dates and payments</td><td>To let a wholesaler and a retailer settle on delivery or later, and keep the records. Both of them see their shared bills</td></tr>
+    <tr><td>The products, photos, stock and prices that wholesalers enter</td><td>To show their shop to retailers, after our approval</td></tr>
     <tr><td>A random identifier created by the app, a push-notification token, the app version, and IP addresses in security logs</td><td>To keep your account secure, sign you out of lost devices, and send you notifications</td></tr>
   </table>
-  <p><strong>We do not collect</strong> your location, contacts, SMS messages, call logs, photos other than ones you choose to upload, or an advertising ID.
+  <p>The app reads your location only at the moment you confirm you are in your shop. It never follows your location, in the background or otherwise.</p>
+  <p><strong>We do not collect</strong> your contacts, SMS messages, call logs, photos other than ones you choose to upload, or an advertising ID.
      The apps show no advertising and we do not sell personal data.
      When a delivery partner taps "Navigate", the address is opened in Google Maps, which works under Google's own privacy policy.</p>
 
   <h2>Who can see your data</h2>
   <ul>
-    <li><strong>The other people in an order</strong>, only as much as they need: the wholesaler fulfilling it sees the retailer's shop name and delivery area (city and PIN code), and its business details appear on the GST invoice the retailer receives;
+    <li><strong>The other people in an order</strong>, only as much as they need: the wholesaler you order from sees your shop name, delivery address, contact name and phone number; you see the wholesaler's business name, address and phone number;
         the delivery partner sees the pickup and delivery addresses and phone numbers; the retailer sees the delivery partner's name and phone number.</li>
-    <li><strong>Sakshay Connect staff</strong> who approve accounts, handle orders and support. Admin access requires two-factor authentication and is logged.</li>
+    <li><strong>Other businesses on Rabzo</strong>: retailers see each wholesaler's business name, city, distance and products.</li>
+    <li><strong>Rabzo staff</strong> who approve accounts, handle orders and support. Admin access requires two-factor authentication and is logged.</li>
     <li><strong>Service providers</strong> that run parts of the service for us under contract, only for that purpose:
         our server host, Cloudflare (network security and image storage), an SMS provider (sign-in codes), an email provider (codes and account emails),
         and Google Firebase Cloud Messaging (notifications).</li>
@@ -111,7 +114,7 @@ export function privacyPage(o: PrivacyPageOptions): string {
   <p>We aim to answer every request within 30 days.</p>
 
   <h2>Age</h2>
-  <p>Sakshay Connect is for businesses and their staff. You must be 18 or older to use it.</p>
+  <p>Rabzo is for businesses and their staff. You must be 18 or older to use it.</p>
 
   <h2>Changes</h2>
   <p>If we change this policy in a way that matters, we will tell you in the app and ask for your consent again where the law requires it.

@@ -3,6 +3,7 @@ import { z } from 'zod';
 const text = (max: number) => z.string().trim().min(1).max(max);
 const paise = z.number().int().positive().max(10_000_000_000); // ≤ ₹10 crore
 const qty = z.number().int().min(1).max(1_000_000);
+const stock = z.number().int().min(0).max(10_000_000);
 
 /**
  * GST rates in basis points. 0/5/18/40% are the GST 2.0 slabs (from 22 Sep 2025);
@@ -71,7 +72,7 @@ export const uploadRequest = z.object({
   sizeBytes: z.number().int().min(1).max(1024 * 1024),
 });
 
-// ---- products (admin catalog)
+// ---- products
 
 export const slabInput = z.object({ minQty: z.number().int().min(2).max(1_000_000), pricePaise: paise });
 
@@ -81,6 +82,7 @@ export const variantInput = z.object({
   mrpPaise: paise,
   pricePaise: paise,
   minOrderQty: qty.default(1),
+  stockQty: stock.default(0),
   slabs: z.array(slabInput).max(5).default([]),
 });
 export type VariantInput = z.infer<typeof variantInput>;
@@ -92,10 +94,25 @@ export const variantUpdate = z
     mrpPaise: paise,
     pricePaise: paise,
     minOrderQty: qty,
+    stockQty: stock,
     isActive: z.boolean(),
     slabs: z.array(slabInput).max(5),
   })
   .partial();
+
+/** What a wholesaler may send for a variant in their own shop. */
+export const ownerVariantUpdate = z
+  .object({
+    name: text(80),
+    sku: text(60).nullable(),
+    mrpPaise: paise,
+    pricePaise: paise,
+    minOrderQty: qty,
+    stockQty: stock,
+    isActive: z.boolean(),
+  })
+  .partial()
+  .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to change');
 
 const productFields = {
   categoryId: z.uuid(),
@@ -111,6 +128,8 @@ const productFields = {
 };
 
 export const productCreate = z.object({
+  /** Admin only: whose shop it goes in. A wholesaler's own products are always theirs. */
+  wholesalerId: z.uuid().optional(),
   ...productFields,
   variants: z.array(variantInput).min(1).max(20),
 });
@@ -118,6 +137,7 @@ export const productCreate = z.object({
 export const productUpdate = z
   .object({
     ...productFields,
+    wholesalerId: z.uuid(),
     description: productFields.description.nullable(),
     partNumber: productFields.partNumber.nullable(),
     hsnCode: productFields.hsnCode.nullable(),
@@ -137,36 +157,32 @@ export const browseQuery = z.object({
   q: z.string().trim().min(2).max(80).optional(),
   categoryId: z.uuid().optional(),
   brandId: z.uuid().optional(),
+  /** One wholesaler's shop. */
+  shopId: z.uuid().optional(),
   ...pageQuery,
 });
 
+export const shopsQuery = z.object({ q: z.string().trim().min(2).max(80).optional() });
+
 export const adminProductsQuery = z.object({
-  status: z.enum(['draft', 'active', 'hidden', 'blocked']).optional(),
+  status: z.enum(['draft', 'active', 'hidden', 'blocked', 'pending']).optional(),
   q: z.string().trim().min(2).max(80).optional(),
   categoryId: z.uuid().optional(),
-  /** Products this wholesaler supplies. */
+  /** Products in this wholesaler's shop. */
   wholesalerId: z.uuid().optional(),
   /** out = nothing can be ordered right now. */
   stock: z.enum(['out']).optional(),
   ...pageQuery,
 });
 
-export const supplierCatalogQuery = z.object({
+export const myProductsQuery = z.object({
   q: z.string().trim().min(2).max(80).optional(),
-  categoryId: z.uuid().optional(),
-  /** Only products the wholesaler already supplies. */
-  mine: z
-    .enum(['true', 'false'])
-    .transform((v) => v === 'true')
-    .optional(),
+  status: z.enum(['active', 'hidden', 'blocked', 'pending']).optional(),
+  stock: z.enum(['out', 'low']).optional(),
   ...pageQuery,
 });
 
-export const offerBody = z.object({
-  supplyPricePaise: paise,
-  stockQty: z.number().int().min(0).max(10_000_000),
-  isActive: z.boolean().default(true),
-});
+export const changesQuery = z.object({ status: z.enum(['pending', 'done']).default('pending') });
 
 export const reasonBody = z.object({ reason: z.string().trim().min(1).max(500) });
 export const optionalReasonBody = z.object({ reason: z.string().trim().min(1).max(500).optional() });

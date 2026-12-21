@@ -3,19 +3,21 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { deliveryProfiles, orders, pushTokens, users, wholesalerProfiles } from '../../db/schema.js';
 import type { PushMessage, PushSender } from '../../lib/push.js';
+import { units } from '../../lib/units.js';
+
+/** A rider can hold this many deliveries at once; beyond it they are not offered more. */
+export const MAX_ACTIVE_JOBS = 3;
 
 type OrderStatus = (typeof orders.$inferSelect)['status'];
 
-const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN')}`;
 type ClientApp = (typeof pushTokens.$inferSelect)['app'];
 
 /** Who hears about each order status, and what they are told. No personal data goes into a push. */
 const ORDER_PUSH: Partial<
   Record<OrderStatus, { to: ('retailer' | 'wholesaler' | 'delivery')[]; title: string; body: (n: string) => string }>
 > = {
-  // 'placed' goes to the admin panel's queue, not to a phone.
-  forwarded: { to: ['wholesaler'], title: 'New order', body: (n) => `${n} is waiting for you to accept it` },
-  accepted: { to: ['retailer'], title: 'Order confirmed', body: (n) => `${n} is being prepared` },
+  placed: { to: ['wholesaler'], title: 'New order', body: (n) => `${n} is waiting for you to accept it` },
+  accepted: { to: ['retailer'], title: 'Order accepted', body: (n) => `The shop accepted ${n} and is preparing it` },
   packed: { to: ['retailer'], title: 'Order packed', body: (n) => `${n} is packed and awaiting pickup` },
   assigned: { to: ['delivery'], title: 'New delivery', body: (n) => `${n} is assigned to you` },
   picked_up: { to: ['retailer'], title: 'Order picked up', body: (n) => `${n} is on its way. Keep your delivery code ready` },
@@ -55,10 +57,12 @@ export class NotificationService {
   }
 
   /** Fire-and-forget: tells the parties of an order about its new status. */
-  orderChanged(orderId: string, status: OrderStatus, extra: { alsoNotify?: string[] } = {}): void {
+  orderChanged(orderId: string, status: OrderStatus, extra: { alsoNotify?: string[]; rejected?: boolean } = {}): void {
     this.track(
       (async () => {
-        const rule = ORDER_PUSH[status];
+        const rule = extra.rejected
+          ? { to: ['retailer'] as const, title: 'Order not accepted', body: (n: string) => `The shop could not take ${n}. You can order from another shop` }
+          : ORDER_PUSH[status];
         if (!rule) return;
         const [o] = await this.db
           .select({
@@ -90,11 +94,12 @@ export class NotificationService {
   }
 
   /**
-   * Fire-and-forget: offers a packed order to every available rider, as a ringing popup like a
-   * ride or food-delivery app. The first to take it in the app gets it. [except] = a rider who
-   * just gave it back. Only areas are sent, never addresses or phone numbers.
+   * Fire-and-forget: offers a packed order to every online rider with room for another delivery, as
+   * a ringing popup like a ride or food-delivery app. The first to take it in the app gets it.
+   * [except] = a rider who just gave it back; [only] = one rider who just became free. Only areas are
+   * sent, never addresses or phone numbers. When there is nobody to ask, the admin is told at once.
    */
-  offerJob(orderId: string, except?: string): void {
+  offerJob(orderId: string, opts: { except?: string; only?: string } = {}): void {
     this.track(
       (async () => {
         const [o] = await this.db
@@ -114,9 +119,16 @@ export class NotificationService {
         if (!o || o.status !== 'packed' || o.partner) return;
         const pay = o.pay ?? (await this.defaultRiderPay());
         const drop = o.address as { city?: string; pincode?: string };
-        const riders = await this.riders({ onlineOnly: true, except });
+        const free = await this.riders({ online: true, except: opts.except });
+        const riders = opts.only ? free.filter((id) => id === opts.only) : free;
+        if (free.length === 0) {
+          await this.db
+            .update(orders)
+            .set({ noRiderAt: new Date() })
+            .where(and(eq(orders.id, orderId), eq(orders.status, 'packed'), isNull(orders.noRiderAt)));
+        }
         await this.deliver(riders, {
-          title: pay > 0 ? `New delivery · Earn ${rupees(pay)}` : 'New delivery near you',
+          title: pay > 0 ? `New delivery · ${units(pay)}` : 'New delivery near you',
           body: `Pick up from ${o.businessName}, ${o.city}. Deliver to ${drop.city ?? ''} ${drop.pincode ?? ''}`.trim(),
           data: {
             type: 'job',
@@ -143,13 +155,13 @@ export class NotificationService {
   jobGone(orderId: string, except?: string): void {
     this.track(
       (async () => {
-        const riders = await this.riders({ onlineOnly: false, except });
+        const riders = await this.riders({ online: false, except });
         await this.deliver(riders, { title: '', body: '', data: { type: 'job_gone', orderId }, silent: true, ttlSeconds: 600 });
       })(),
     );
   }
 
-  private async riders(opts: { onlineOnly: boolean; except?: string | undefined }): Promise<string[]> {
+  private async riders(opts: { online: boolean; except?: string | undefined }): Promise<string[]> {
     const rows = await this.db
       .select({ id: users.id })
       .from(users)
@@ -159,7 +171,13 @@ export class NotificationService {
           eq(users.role, 'delivery'),
           eq(users.status, 'approved'),
           isNull(users.deletedAt),
-          opts.onlineOnly ? eq(deliveryProfiles.isAvailable, true) : undefined,
+          opts.online
+            ? and(
+                eq(deliveryProfiles.isAvailable, true),
+                sql`(SELECT count(*) FROM orders o WHERE o.delivery_partner_id = ${users.id}
+                  AND o.status IN ('assigned', 'picked_up', 'out_for_delivery')) < ${MAX_ACTIVE_JOBS}`,
+              )
+            : undefined,
           opts.except ? ne(users.id, opts.except) : undefined,
         ),
       );

@@ -15,8 +15,14 @@ const app = await buildApp({
   },
 });
 
+// Packed orders nobody took: ring the riders again, then ask the admin.
+const sweeper = setInterval(() => {
+  app.delivery.sweep().catch((err: unknown) => app.log.error({ err }, 'rider search failed'));
+}, 30_000);
+
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, 'shutting down');
+  clearInterval(sweeper);
   await app.close();
   await pool.end();
   process.exit(0);

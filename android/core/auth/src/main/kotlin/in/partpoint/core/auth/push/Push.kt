@@ -87,7 +87,7 @@ object PushSetup {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_GENERAL, "Account and announcements", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Account approval and messages from Sakshay Connect"
+                description = "Account approval and messages from Rabzo"
             },
         )
         nm.createNotificationChannel(
@@ -115,7 +115,7 @@ data class OrderPush(val orderId: String, val status: String?)
 data class JobOffer(
     val orderId: String,
     val orderNumber: String,
-    val earningPaise: Long,
+    val unitsPaise: Long,
     val pickupName: String?,
     val pickupCity: String,
     val dropCity: String,
@@ -132,7 +132,7 @@ data class JobOffer(
             return JobOffer(
                 orderId = id,
                 orderNumber = data["orderNumber"].orEmpty(),
-                earningPaise = data["earningPaise"]?.toLongOrNull() ?: 0,
+                unitsPaise = data["earningPaise"]?.toLongOrNull() ?: 0,
                 pickupName = data["pickupName"]?.takeIf { it.isNotBlank() },
                 pickupCity = data["pickupCity"].orEmpty(),
                 dropCity = data["dropCity"].orEmpty(),
@@ -365,7 +365,7 @@ class PartpointMessagingService : FirebaseMessagingService() {
     }
 
     private companion object {
-        const val BRAND_COLOR = 0xFF0E8A5A.toInt()
+        const val BRAND_COLOR = 0xFFFF7A00.toInt()
         private val STEPS = listOf("placed", "forwarded", "accepted", "packed", "assigned", "out_for_delivery", "delivered")
 
         /** Where the order is on its journey, for the progress bar. Null when it's off the happy path. */

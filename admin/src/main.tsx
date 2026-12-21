@@ -12,14 +12,14 @@ import { App } from './App';
 import { SessionProvider } from './auth/session';
 
 /**
- * Neutral ink for buttons, links and focus (readable in both themes); Sakshay yellow (brand) for
+ * Neutral ink for buttons, links and focus (readable in both themes); Rabzo orange (brand) for
  * the active menu item and highlights. autoContrast picks black or white text on each.
  */
 const theme = createTheme({
   colors: {
     ink: ['#f4f4f6', '#e4e5e9', '#c9cad1', '#a9abb3', '#8a8c95', '#6b6d76', '#4e5058', '#35363d', '#1f2025', '#111114'],
-    brand: ['#fff9e1', '#fff1cc', '#ffe29b', '#ffd264', '#ffc537', '#ffbd1a', '#ffb800', '#e3a200', '#ca8f00', '#af7b00'],
-    // Ink buttons on light pages, Sakshay yellow (with black text) on dark ones.
+    brand: ['#fff3e6', '#ffe4c7', '#ffc98f', '#ffad54', '#ff962a', '#ff880f', '#ff7a00', '#e56a00', '#cc5d00', '#a94c00'],
+    // Ink buttons on light pages, Rabzo orange (with black text) on dark ones.
     primary: virtualColor({ name: 'primary', light: 'ink', dark: 'brand' }),
   },
   primaryColor: 'primary',
@@ -38,10 +38,12 @@ const theme = createTheme({
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30_000,
+      staleTime: 10_000,
+      // Every open page keeps itself up to date; no reload button needed. Paused while the tab is hidden.
+      refetchInterval: 30_000,
       // Client errors (4xx) will not fix themselves on retry.
       retry: (failures, err) => !(err instanceof ApiError && err.status < 500) && failures < 2,
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
     },
   },
 });
@@ -49,7 +51,7 @@ const queryClient = new QueryClient({
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MantineProvider theme={theme} defaultColorScheme="auto">
-      <Notifications position="top-right" />
+      <Notifications position="bottom-right" />
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
           <App />

@@ -37,7 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /*
- * Building blocks for detail screens (order, job, earnings) so every app shares one look:
+ * Building blocks for detail screens (order, job, units) so every app shares one look:
  * a dark status hero on top, then white section cards with icon rows.
  */
 
@@ -67,7 +67,7 @@ fun StatusHero(
                     overflow = TextOverflow.Ellipsis,
                 )
                 statusLabel?.let {
-                    Surface(shape = RoundedCornerShape(50), color = BrandColors.Yellow) {
+                    Surface(shape = RoundedCornerShape(50), color = BrandColors.Orange) {
                         Text(
                             it,
                             style = MaterialTheme.typography.labelMedium,
@@ -95,7 +95,7 @@ fun StatusHero(
 
 /** A segmented progress bar: [done] of [total] segments filled. */
 @Composable
-fun StepProgress(done: Int, total: Int, modifier: Modifier = Modifier, fill: Color = BrandColors.Yellow, track: Color = MaterialTheme.colorScheme.outlineVariant) {
+fun StepProgress(done: Int, total: Int, modifier: Modifier = Modifier, fill: Color = BrandColors.Orange, track: Color = MaterialTheme.colorScheme.outlineVariant) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         repeat(total) { i ->
             Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(if (i < done) fill else track))
@@ -119,7 +119,7 @@ fun SectionCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             if (highlight) 2.dp else 1.dp,
-            if (highlight) BrandColors.Yellow else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            if (highlight) BrandColors.Orange else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
         ),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -239,7 +239,7 @@ fun NoticeBanner(text: String, modifier: Modifier = Modifier, title: String? = n
     val (bg, fg) = when (tone) {
         Tone.Info -> scheme.secondaryContainer to scheme.onSecondaryContainer
         Tone.Success -> SavingGreen.copy(alpha = 0.14f) to scheme.onSurface
-        Tone.Warning -> BrandColors.YellowSoft to BrandColors.Ink
+        Tone.Warning -> BrandColors.OrangeSoft to BrandColors.Ink
         Tone.Error -> scheme.errorContainer to scheme.onErrorContainer
     }
     val glyph = icon ?: when (tone) {

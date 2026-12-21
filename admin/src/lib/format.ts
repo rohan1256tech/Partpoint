@@ -1,12 +1,7 @@
-/** Paise → "₹1,23,456.50" (Indian digit grouping). */
-export function rupees(paise: number, opts: { decimals?: boolean } = {}): string {
-  const decimals = opts.decimals ?? true;
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    minimumFractionDigits: decimals ? 2 : 0,
-    maximumFractionDigits: decimals ? 2 : 0,
-  }).format(paise / 100);
+/** Paise → "1,23,456.5 units" (Indian digit grouping; 1 unit = 100 paise). */
+export function units(paise: number, opts: { decimals?: boolean } = {}): string {
+  const decimals = (opts.decimals ?? true) && paise % 100 !== 0;
+  return `${new Intl.NumberFormat('en-IN', { minimumFractionDigits: decimals ? 2 : 0, maximumFractionDigits: decimals ? 2 : 0 }).format(paise / 100)} units`;
 }
 
 export function count(n: number): string {

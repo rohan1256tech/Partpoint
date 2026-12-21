@@ -59,11 +59,14 @@ sealed interface SignupProfile {
         val city: String,
         val state: String,
         val pincode: String,
+        /** Where the shop is, when they signed up from there. */
+        val latitude: Double? = null,
+        val longitude: Double? = null,
     ) : SignupProfile
 
     @Serializable
     @SerialName("delivery")
-    data class Delivery(val vehicleType: String? = null, val vehicleNumber: String? = null) : SignupProfile
+    data class Delivery(val vehicleType: String, val vehicleNumber: String) : SignupProfile
 }
 
 @Serializable

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -6,13 +6,12 @@ import {
   checkouts,
   couponRedemptions,
   coupons,
-  creditAccounts,
   orderEvents,
   orderItems,
   orders,
   productVariants,
+  products,
   retailerProfiles,
-  supplierOffers,
   users,
   wholesalerProfiles,
 } from '../../db/schema.js';
@@ -21,21 +20,24 @@ import { istDate } from '../../lib/time.js';
 import { decodeCursor, paginate } from '../../lib/cursor.js';
 import { isUniqueViolation } from '../../lib/db-errors.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { distanceKm } from '../../lib/geo.js';
+import { escapeLike } from '../../lib/like.js';
 import { snapshotOf, type AddressesService, type AddressSnapshot } from '../addresses/addresses.js';
 import type { SettingsService } from '../settings/settings.service.js';
 import { loadVariantLines, type CartService } from './cart.service.js';
 import type { CouponsService } from './coupons.service.js';
-import type { forwardBody, listOrdersQuery, placeOrderBody } from './orders.schemas.js';
+import type { listOrdersQuery, placeOrderBody } from './orders.schemas.js';
 import { assignInvoice } from '../invoices/invoices.js';
 import type { NotificationService } from '../notifications/notifications.service.js';
 import { deliveryOtp } from './delivery-otp.js';
 import type { Bill, PayLaterService } from '../paylater/paylater.js';
-import { marginFor, splitTotals } from './pricing.js';
+import { commissionFor } from './pricing.js';
 import { ORDER_PREFIX } from '../../lib/brand.js';
 
 type OrderRow = typeof orders.$inferSelect;
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 export type OrderStatus = OrderRow['status'];
+export type PaymentMethod = OrderRow['paymentMethod'];
 export type OrderViewer = 'retailer' | 'wholesaler' | 'admin' | 'delivery';
 
 /** Statuses during which the delivery partner is actively handling the order. */
@@ -50,18 +52,35 @@ export interface PlacedOrders {
   orders: { id: string; orderNumber: string; totalPaise: number }[];
 }
 
+/**
+ * shop_waiting: the shop has not answered for a while. no_rider: packed, and no rider took it.
+ * rider_waiting: the admin chose a rider who has not accepted.
+ */
+export type Attention = 'shop_waiting' | 'no_rider' | 'rider_waiting';
+const SHOP_WAIT_MINUTES = 15;
+const RIDER_WAIT_MINUTES = 5;
+
+const ATTENTION = sql<Attention | null>`CASE
+  WHEN ${orders.status} IN ('placed', 'forwarded') AND ${orders.createdAt} < now() - make_interval(mins => ${SHOP_WAIT_MINUTES}::int) THEN 'shop_waiting'
+  WHEN ${orders.status} = 'packed' AND ${orders.noRiderAt} IS NOT NULL THEN 'no_rider'
+  WHEN ${orders.status} = 'assigned' AND ${orders.deliveryAcceptedAt} IS NULL
+    AND ${orders.updatedAt} < now() - make_interval(mins => ${RIDER_WAIT_MINUTES}::int) THEN 'rider_waiting'
+END`;
+
 export interface OrderSummary {
   id: string;
   orderNumber: string;
   status: OrderStatus;
   totalPaise: number;
-  paymentMethod: 'normal' | 'pay_later';
+  paymentMethod: PaymentMethod;
   itemCount: number;
-  /** Who fulfils it. Never shown to the retailer, who buys from Partpoint. Null until forwarded. */
+  /** The shop it was bought from. Null only on old orders that never reached one. */
   wholesaler: { id: string; businessName: string } | null;
   retailer: { id: string; shopName: string };
-  /** Admin only: waiting for a wholesaler again because the last one handed it back. */
-  handedBack: boolean;
+  /** Who cancelled it; 'wholesaler' = the shop could not take the order. */
+  cancelledBy: string | null;
+  /** Admin only: why this order needs a person to step in. */
+  attention: Attention | null;
   createdAt: string;
 }
 
@@ -71,16 +90,18 @@ export interface OrderDetail extends OrderSummary {
   subtotalPaise: number;
   discountPaise: number;
   deliveryFeePaise: number;
-  /** Partpoint's margin; admin only. */
+  /** What the wholesaler owes the platform on this order (excluding the delivery fee); wholesaler and admin only. */
   commissionPaise: number | null;
-  /** What Partpoint pays the wholesaler for these goods; wholesaler and admin only. */
-  supplyTotalPaise: number | null;
+  /** What the rider has to collect from the retailer at the door, if anything. */
+  collectPaise: number | null;
+  /** When the rider took the amount, and when the wholesaler confirmed having it. */
+  collectedAt: string | null;
+  settledAt: string | null;
+  /** When riders started being asked; admin and wholesaler. */
+  packedAt: string | null;
   /** What the rider earns for delivering it; admin and delivery partner only. */
   riderPayPaise: number | null;
-  /**
-   * Retailer and admin see the full delivery address. The wholesaler sees only the area,
-   * since the delivery partner (not the wholesaler) takes the goods to the shop.
-   */
+  /** Full for everyone dealing with the order; a rider sees only the area once it is finished. */
   address: AddressSnapshot | { city: string; state: string; pincode: string };
   items: {
     id: string;
@@ -93,8 +114,6 @@ export interface OrderDetail extends OrderSummary {
     qty: number;
     unitPricePaise: number;
     lineTotalPaise: number;
-    /** Wholesaler and admin only. */
-    supplyUnitPricePaise: number | null;
   }[];
   timeline: { status: OrderStatus; note: string | null; at: string }[];
   /** Other parts of the same checkout, when the admin split it. */
@@ -110,7 +129,7 @@ export interface OrderDetail extends OrderSummary {
   deliveryOtpAttempts: number | null;
   /** Retailer only, once the goods are on their way: read it out to the delivery partner. */
   deliveryOtp: string | null;
-  /** Where to collect the goods; delivery partner (while active) and admin only. */
+  /** The shop's address and phone. A rider sees it only while delivering. */
   pickup: {
     businessName: string;
     addressLine: string;
@@ -121,52 +140,19 @@ export interface OrderDetail extends OrderSummary {
     longitude: number | null;
     phone: string | null;
   } | null;
+  /** Shop to delivery address in a straight line, when both have a location. */
+  distanceKm: number | null;
 }
 
-/** For the admin choosing who fulfils an order. */
-export interface SupplierOptions {
-  orderId: string;
-  status: OrderStatus;
-  deliveryArea: { city: string; state: string; pincode: string };
-  items: {
-    id: string;
-    productName: string;
-    variantName: string;
-    qty: number;
-    unitPricePaise: number;
-    offers: { wholesalerId: string; supplyPricePaise: number; stockQty: number }[];
-  }[];
-  wholesalers: {
-    id: string;
-    businessName: string;
-    city: string;
-    state: string;
-    pincode: string;
-    sameCity: boolean;
-    /** Items this wholesaler has enough stock for. */
-    itemIds: string[];
-    coversAll: boolean;
-    /** Supply cost of the items it covers. */
-    supplyTotalPaise: number;
-  }[];
-  /** The cheapest wholesaler that can supply everything (same city preferred), if any. */
-  suggestedWholesalerId: string | null;
-}
-
-/** Who may move an order from which states. Forwarding and hand-backs have their own methods. */
+/** Who may move an order from which states. ('forwarded' exists only on old orders.) */
 const TRANSITIONS = {
-  accept: { by: ['wholesaler'], from: ['forwarded'], to: 'accepted' },
+  accept: { by: ['wholesaler'], from: ['placed', 'forwarded'], to: 'accepted' },
+  reject: { by: ['wholesaler'], from: ['placed', 'forwarded', 'accepted'], to: 'cancelled' },
   pack: { by: ['wholesaler'], from: ['accepted'], to: 'packed' },
   cancelByRetailer: { by: ['retailer'], from: ['placed', 'forwarded'], to: 'cancelled' },
   cancelByAdmin: { by: ['admin'], from: ['placed', 'forwarded', 'accepted', 'packed', 'assigned'], to: 'cancelled' },
 } as const satisfies Record<string, { by: readonly OrderViewer[]; from: readonly OrderStatus[]; to: OrderStatus }>;
 export type OrderAction = keyof typeof TRANSITIONS;
-
-/** Order number of a part of a split order: SC-20261127-000042-2. */
-export function partNumber(orderNumber: string, part: number): string {
-  const root = /^[A-Z]{2,4}-\d{8}-\d+/.exec(orderNumber)?.[0] ?? orderNumber;
-  return `${root}-${part}`;
-}
 
 export class OrdersService {
   constructor(
@@ -183,10 +169,10 @@ export class OrdersService {
   // ================================================================ placing
 
   /**
-   * Turns the retailer's cart into one Partpoint order, in a single transaction. The order
-   * waits for the admin to choose the wholesaler(s); stock is taken from them on forwarding.
+   * Turns one shop's part of the cart into an order that goes straight to that wholesaler, in a
+   * single transaction. Its stock is taken now, so two retailers can never buy the same piece.
    * The same idempotency key always returns the same result, so app retries are safe.
-   * Payment is settled offline in v1 (no online payment).
+   * Nothing is paid online: see paymentMethod for how it is settled.
    */
   async place(retailerId: string, input: z.infer<typeof placeOrderBody>): Promise<PlacedOrders> {
     const existing = await this.findPlaced(retailerId, input.idempotencyKey, input.paymentMethod);
@@ -197,10 +183,16 @@ export class OrdersService {
     try {
       const checkoutId = await this.db.transaction(async (tx) => {
         const lines = await tx
-          .select({ variantId: cartItems.variantId })
+          .select({ variantId: cartItems.variantId, shopId: products.wholesalerId })
           .from(cartItems)
-          .where(eq(cartItems.userId, retailerId));
+          .innerJoin(productVariants, eq(productVariants.id, cartItems.variantId))
+          .innerJoin(products, eq(products.id, productVariants.productId))
+          .where(and(eq(cartItems.userId, retailerId), input.shopId ? eq(products.wholesalerId, input.shopId) : undefined));
         if (lines.length === 0) throw badRequest('CART_EMPTY', 'Your cart is empty');
+        const shopId = lines[0]?.shopId;
+        if (!shopId || lines.some((l) => l.shopId !== shopId)) {
+          throw badRequest('CHOOSE_SHOP', 'Your cart has items from more than one shop. Order from one shop at a time');
+        }
 
         // Lock in a fixed order so a concurrent product edit cannot change prices mid-checkout.
         const ids = lines.map((l) => l.variantId).sort();
@@ -219,7 +211,7 @@ export class OrdersService {
             .for('update');
         }
 
-        const cart = await this.cart.build(tx, retailerId, input.couponCode);
+        const cart = await this.cart.build(tx, retailerId, input.couponCode, shopId);
         if (input.couponCode && !cart.coupon) {
           throw badRequest('COUPON_INVALID', cart.couponError ?? 'This coupon is not valid');
         }
@@ -229,11 +221,20 @@ export class OrdersService {
         const variants = await loadVariantLines(tx, ids);
         const credit =
           input.paymentMethod === 'pay_later'
-            ? await this.payLater.choose(tx, retailerId, cart.lines, cart.totalPaise, true)
+            ? await this.payLater.choose(tx, retailerId, shopId, cart.totalPaise, true)
             : null;
         if (credit && credit.dueDays !== input.payLaterDays) {
-          throw conflict('PAY_LATER_CHANGED', `You now have ${credit.dueDays} days to pay. Check and place the order again`);
+          throw conflict('PAY_LATER_CHANGED', `You now have ${credit.dueDays} days to settle. Check and place the order again`);
         }
+
+        if (input.paymentMethod === 'on_delivery' && !cart.shops[0]?.onDelivery) {
+          throw conflict('ON_DELIVERY_UNAVAILABLE', 'This shop is not set up for settling on delivery with you. Choose another way');
+        }
+        const settings = await this.settings.get();
+        const [shop] = await tx
+          .select({ bps: wholesalerProfiles.commissionBps })
+          .from(wholesalerProfiles)
+          .where(eq(wholesalerProfiles.userId, shopId));
 
         const [checkout] = await tx
           .insert(checkouts)
@@ -258,15 +259,17 @@ export class OrdersService {
             orderNumber: `${ORDER_PREFIX}-${istDate(new Date()).replace(/-/g, '')}-${String(seq?.n).padStart(6, '0')}`,
             checkoutId: id,
             retailerId,
-            wholesalerId: null,
+            wholesalerId: shopId,
             status: 'placed',
+            deliveryEarningPaise: settings.deliveryEarningPaise,
             addressSnapshot: address,
             subtotalPaise: cart.subtotalPaise,
             discountPaise: cart.discountPaise,
             deliveryFeePaise: cart.deliveryFeePaise,
             totalPaise: cart.totalPaise,
-            commissionPaise: 0,
-            ...(credit ? { paymentMethod: 'pay_later' as const, creditAccountId: credit.accountId, payLaterDays: credit.dueDays } : {}),
+            commissionPaise: commissionFor(cart, shop?.bps ?? settings.commissionBps),
+            paymentMethod: input.paymentMethod,
+            ...(credit ? { creditAccountId: credit.accountId, payLaterDays: credit.dueDays } : {}),
           })
           .returning({ id: orders.id });
         const orderId = (order as { id: string }).id;
@@ -290,12 +293,21 @@ export class OrdersService {
           }),
         );
         await tx.insert(orderEvents).values({ orderId, status: 'placed', actorId: retailerId });
+        // The rows are locked and the cart was checked against them, so this cannot go below zero.
+        for (const l of cart.lines) {
+          await tx
+            .update(productVariants)
+            .set({ stockQty: sql`${productVariants.stockQty} - ${l.qty}` })
+            .where(eq(productVariants.id, l.variantId));
+        }
 
         if (couponId) await tx.insert(couponRedemptions).values({ couponId, userId: retailerId, checkoutId: id });
-        await tx.delete(cartItems).where(eq(cartItems.userId, retailerId));
+        await tx.delete(cartItems).where(and(eq(cartItems.userId, retailerId), inArray(cartItems.variantId, ids)));
         return id;
       });
-      return (await this.placedById(checkoutId)) as PlacedOrders;
+      const placed = (await this.placedById(checkoutId)) as PlacedOrders;
+      for (const o of placed.orders) this.notifications.orderChanged(o.id, 'placed');
+      return placed;
     } catch (err) {
       // A concurrent retry with the same key won the race: return its result.
       if (isUniqueViolation(err)) {
@@ -312,13 +324,13 @@ export class OrdersService {
     return c.id;
   }
 
-  private async findPlaced(retailerId: string, key: string, method: 'normal' | 'pay_later'): Promise<PlacedOrders | null> {
+  private async findPlaced(retailerId: string, key: string, method: PaymentMethod): Promise<PlacedOrders | null> {
     const [c] = await this.db
       .select({ id: checkouts.id })
       .from(checkouts)
       .where(and(eq(checkouts.retailerId, retailerId), eq(checkouts.idempotencyKey, key)));
     if (!c) return null;
-    // The app may retry with the other way of paying after losing the first reply. Saying so is
+    // The app may retry with another way of settling after losing the first reply. Saying so is
     // better than showing an order that is paid for differently from what was just chosen.
     const [placed] = await this.db.select({ method: orders.paymentMethod }).from(orders).where(eq(orders.checkoutId, c.id)).limit(1);
     if (placed && placed.method !== method) {
@@ -363,6 +375,13 @@ export class OrdersService {
     const filters: (SQL | undefined)[] = [this.scope(viewer, userId)];
     if (q.status) filters.push(eq(orders.status, q.status));
     if (q.paymentMethod) filters.push(eq(orders.paymentMethod, q.paymentMethod));
+    if (q.scope === 'open') filters.push(notInArray(orders.status, ['delivered', 'cancelled']));
+    if (q.q) {
+      const like = `%${escapeLike(q.q)}%`;
+      filters.push(sql`(${orders.orderNumber} ILIKE ${like} OR ${retailerProfiles.shopName} ILIKE ${like}
+        OR ${wholesalerProfiles.businessName} ILIKE ${like} OR EXISTS (SELECT 1 FROM order_items oi
+          WHERE oi.order_id = ${orders.id} AND oi.product_name ILIKE ${like}))`);
+    }
     if (q.scope === 'active') filters.push(inArray(orders.status, [...ACTIVE_DELIVERY]));
     if (q.scope === 'history') filters.push(inArray(orders.status, ['delivered', 'cancelled']));
     if (viewer === 'admin' && q.retailerId) filters.push(eq(orders.retailerId, q.retailerId));
@@ -378,8 +397,7 @@ export class OrdersService {
         shopName: retailerProfiles.shopName,
         itemCount: sql<number>`(SELECT count(*)::int FROM order_items oi WHERE oi.order_id = ${orders.id})`,
         supplyTotal: sql<string | null>`(SELECT sum(oi.supply_unit_price_paise * oi.qty) FROM order_items oi WHERE oi.order_id = ${orders.id})`,
-        handedBack: sql<boolean>`(${orders.status} = 'placed' AND EXISTS (SELECT 1 FROM order_events e
-          WHERE e.order_id = ${orders.id} AND e.status = 'placed' AND e.note LIKE 'Returned by wholesaler%'))`,
+        attention: ATTENTION,
       })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
@@ -391,7 +409,7 @@ export class OrdersService {
     const mapped = rows.map((r) => ({
       id: r.order.id,
       createdAt: r.order.createdAt,
-      summary: this.summary(viewer, r.order, r.businessName, r.shopName, r.itemCount, r.supplyTotal === null ? null : Number(r.supplyTotal), r.handedBack),
+      summary: this.summary(viewer, r.order, r.businessName, r.shopName, r.itemCount, r.supplyTotal === null ? null : Number(r.supplyTotal), r.attention),
     }));
     const { page, nextCursor } = paginate(mapped, q.limit);
     return { items: page.map((p) => p.summary), nextCursor };
@@ -399,7 +417,7 @@ export class OrdersService {
 
   async get(viewer: OrderViewer, userId: string, orderId: string): Promise<OrderDetail> {
     const [row] = await this.db
-      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName })
+      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName, attention: ATTENTION })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
       .innerJoin(retailerProfiles, eq(retailerProfiles.userId, orders.retailerId))
@@ -422,11 +440,12 @@ export class OrdersService {
     const address = o.addressSnapshot as AddressSnapshot;
     const active = ACTIVE_DELIVERY.includes(o.status);
     const area = { city: address.city, state: address.state, pincode: address.pincode };
-    const seesSupply = viewer === 'wholesaler' || viewer === 'admin';
 
-    // DPDP: a delivery partner sees the retailer's address and phone only during an active delivery.
-    const fullAddress = viewer === 'retailer' || viewer === 'admin' || (viewer === 'delivery' && active);
-    const showPickup = o.wholesalerId !== null && (viewer === 'admin' || (viewer === 'delivery' && active));
+    // DPDP: a delivery partner sees addresses and phones only during an active delivery. The shop and
+    // the retailer deal with each other directly, so they see each other's contact details; on old
+    // orders, made through the platform, they do not.
+    const fullAddress = viewer === 'delivery' ? active : viewer !== 'wholesaler' || o.direct;
+    const showPickup = o.wholesalerId !== null && (viewer === 'delivery' ? active : viewer !== 'retailer' || o.direct);
     const [partner] = o.deliveryPartnerId
       ? await this.db
           .select({ id: users.id, name: users.name, phone: users.phone })
@@ -455,8 +474,8 @@ export class OrdersService {
     const supplyTotal = items.every((i) => i.supplyUnitPricePaise !== null)
       ? items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0)
       : null;
-    // A wholesaler sees only what Partpoint pays them, never what Partpoint sells the goods for.
-    const asSupplier = viewer === 'wholesaler';
+    // Old orders: the wholesaler was paid a supply price and sees only that.
+    const asSupplier = viewer === 'wholesaler' && !o.direct;
     const riderPay =
       viewer === 'admin' || viewer === 'delivery'
         ? (o.deliveryEarningPaise ?? (await this.settings.get()).deliveryEarningPaise)
@@ -470,7 +489,7 @@ export class OrdersService {
         row.shopName,
         items.length,
         supplyTotal,
-        o.status === 'placed' && events.some((e) => e.status === 'placed' && e.note?.startsWith('Returned by wholesaler')),
+        row.attention,
       ),
       payLater: bill
         ? { state: bill.state, dueDays: bill.dueDays, dueAt: bill.dueAt, paidPaise: bill.paidPaise, remainingPaise: bill.remainingPaise }
@@ -479,8 +498,11 @@ export class OrdersService {
       discountPaise: asSupplier ? 0 : o.discountPaise,
       deliveryFeePaise: asSupplier ? 0 : o.deliveryFeePaise,
       riderPayPaise: riderPay,
-      commissionPaise: viewer === 'admin' && o.wholesalerId ? o.commissionPaise : null,
-      supplyTotalPaise: seesSupply ? supplyTotal : null,
+      commissionPaise: viewer === 'admin' || (viewer === 'wholesaler' && o.direct) ? o.commissionPaise : null,
+      collectPaise: o.paymentMethod === 'on_delivery' ? o.totalPaise : null,
+      collectedAt: o.collectedAt?.toISOString() ?? null,
+      settledAt: o.settledAt?.toISOString() ?? null,
+      packedAt: viewer === 'admin' || viewer === 'wholesaler' ? (o.packedAt?.toISOString() ?? null) : null,
       address: fullAddress ? address : area,
       deliveryPartner: partner
         ? { id: partner.id, name: partner.name, phone: active || viewer === 'admin' ? partner.phone : null }
@@ -493,6 +515,7 @@ export class OrdersService {
           ? deliveryOtp(this.otpSecret, o.id)
           : null,
       pickup: pickup ?? null,
+      distanceKm: pickup && fullAddress ? distanceKm(pickup, address) : null,
       items: items.map((i) => ({
         id: i.id,
         productId: i.productId,
@@ -504,7 +527,6 @@ export class OrdersService {
         qty: i.qty,
         unitPricePaise: asSupplier ? (i.supplyUnitPricePaise ?? 0) : i.unitPricePaise,
         lineTotalPaise: asSupplier ? (i.supplyUnitPricePaise ?? 0) * i.qty : i.lineTotalPaise,
-        supplyUnitPricePaise: seesSupply ? i.supplyUnitPricePaise : null,
       })),
       timeline: this.timeline(viewer, events),
       siblings,
@@ -513,31 +535,11 @@ export class OrdersService {
     };
   }
 
-  /**
-   * The retailer sees Partpoint's progress, not the sourcing behind it: forwarding steps,
-   * hand-backs between wholesalers and their notes stay with the admin.
-   */
-  private timeline(
-    viewer: OrderViewer,
-    events: (typeof orderEvents.$inferSelect)[],
-  ): OrderDetail['timeline'] {
+  /** Old orders were passed between wholesalers by the admin; only the admin sees those steps. */
+  private timeline(viewer: OrderViewer, events: (typeof orderEvents.$inferSelect)[]): OrderDetail['timeline'] {
     const all = events.map((e) => ({ status: e.status, note: e.note, at: e.createdAt.toISOString() }));
     if (viewer === 'admin') return all;
-    if (viewer === 'wholesaler') {
-      // A wholesaler sees the order from when it was forwarded to them.
-      const from = all.map((e) => e.status).lastIndexOf('forwarded');
-      return from < 0 ? all : all.slice(from).map((e) => (e.status === 'forwarded' ? { ...e, note: null } : e));
-    }
-    // When it was placed, then only the current round of fulfilment (after any hand-back).
-    const statuses = all.map((e) => e.status);
-    const start = Math.max(statuses.lastIndexOf('placed'), statuses.lastIndexOf('forwarded'));
-    const [first] = all;
-    if (!first) return [];
-    const later = all
-      .slice(Math.max(start, 0) + 1)
-      .filter((e) => e.status !== 'forwarded' && e.status !== 'placed')
-      .map((e) => (e.status === 'accepted' ? { ...e, note: null } : e));
-    return [{ ...first, note: null }, ...later];
+    return all.filter((e, i) => e.status !== 'forwarded' && (e.status !== 'placed' || i === 0));
   }
 
   private summary(
@@ -547,315 +549,89 @@ export class OrdersService {
     shopName: string,
     itemCount: number,
     supplyTotalPaise: number | null,
-    handedBack = false,
+    attention: Attention | null = null,
   ): OrderSummary {
     return {
       id: o.id,
       orderNumber: o.orderNumber,
       status: o.status,
-      // The wholesaler's total is what they are paid for the goods.
-      totalPaise: viewer === 'wholesaler' ? (supplyTotalPaise ?? 0) : o.totalPaise,
+      totalPaise: viewer === 'wholesaler' && !o.direct ? (supplyTotalPaise ?? 0) : o.totalPaise,
       paymentMethod: o.paymentMethod,
       itemCount,
       wholesaler:
-        viewer !== 'retailer' && o.wholesalerId ? { id: o.wholesalerId, businessName: businessName ?? '' } : null,
+        (viewer !== 'retailer' || o.direct) && o.wholesalerId ? { id: o.wholesalerId, businessName: businessName ?? '' } : null,
       retailer: { id: o.retailerId, shopName },
-      handedBack: viewer === 'admin' && handedBack,
+      cancelledBy: o.cancelledBy,
+      attention: viewer === 'admin' ? attention : null,
       createdAt: o.createdAt.toISOString(),
     };
   }
 
-  // ================================================================ admin: choosing wholesalers
+  // ================================================================ admin: what needs a person
 
-  /** Who can supply each item of a waiting order, and at what cost. */
-  async supplierOptions(orderId: string): Promise<SupplierOptions> {
-    const [o] = await this.db.select().from(orders).where(eq(orders.id, orderId));
-    if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
-    const items = await this.db.select().from(orderItems).where(eq(orderItems.orderId, orderId)).orderBy(asc(orderItems.productName));
-    const address = o.addressSnapshot as AddressSnapshot;
-
-    const offers = items.length
-      ? await this.db
-          .select({
-            variantId: supplierOffers.variantId,
-            wholesalerId: supplierOffers.wholesalerId,
-            supplyPricePaise: supplierOffers.supplyPricePaise,
-            stockQty: supplierOffers.stockQty,
-            businessName: wholesalerProfiles.businessName,
-            city: wholesalerProfiles.city,
-            state: wholesalerProfiles.state,
-            pincode: wholesalerProfiles.pincode,
-          })
-          .from(supplierOffers)
-          .innerJoin(users, eq(users.id, supplierOffers.wholesalerId))
-          .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, supplierOffers.wholesalerId))
-          .where(
-            and(
-              inArray(
-                supplierOffers.variantId,
-                items.map((i) => i.variantId),
-              ),
-              eq(supplierOffers.isActive, true),
-              eq(users.status, 'approved'),
-              isNull(users.deletedAt),
-              // A Pay Later order can only go to a wholesaler the retailer has an account with.
-              o.paymentMethod === 'pay_later'
-                ? sql`EXISTS (SELECT 1 FROM credit_accounts ca WHERE ca.retailer_id = ${o.retailerId}
-                    AND ca.wholesaler_id = ${supplierOffers.wholesalerId} AND ca.is_active)`
-                : undefined,
-            ),
-          )
-          .orderBy(asc(supplierOffers.supplyPricePaise))
-      : [];
-
-    const byWholesaler = new Map<string, SupplierOptions['wholesalers'][number]>();
-    for (const off of offers) {
-      if (!byWholesaler.has(off.wholesalerId)) {
-        byWholesaler.set(off.wholesalerId, {
-          id: off.wholesalerId,
-          businessName: off.businessName,
-          city: off.city,
-          state: off.state,
-          pincode: off.pincode,
-          sameCity: off.city.trim().toLowerCase() === address.city.trim().toLowerCase(),
-          itemIds: [],
-          coversAll: false,
-          supplyTotalPaise: 0,
-        });
-      }
-    }
-    // The same variant can appear only once per order, so per-item stock checks are exact.
-    for (const item of items) {
-      for (const off of offers) {
-        if (off.variantId !== item.variantId || off.stockQty < item.qty) continue;
-        const w = byWholesaler.get(off.wholesalerId) as SupplierOptions['wholesalers'][number];
-        w.itemIds.push(item.id);
-        w.supplyTotalPaise += off.supplyPricePaise * item.qty;
-      }
-    }
-    const wholesalers = [...byWholesaler.values()]
-      .map((w) => ({ ...w, coversAll: items.length > 0 && w.itemIds.length === items.length }))
-      .sort(
-        (a, b) =>
-          Number(b.coversAll) - Number(a.coversAll) ||
-          b.itemIds.length - a.itemIds.length ||
-          Number(b.sameCity) - Number(a.sameCity) ||
-          a.supplyTotalPaise - b.supplyTotalPaise,
-      );
-    const full = wholesalers.filter((w) => w.coversAll);
-    const cheapest = Math.min(...full.map((w) => w.supplyTotalPaise));
-    // Same city wins when it costs at most 2% more: faster delivery is worth a little.
-    const [reserved] = o.creditAccountId
-      ? await this.db.select({ id: creditAccounts.wholesalerId }).from(creditAccounts).where(eq(creditAccounts.id, o.creditAccountId))
-      : [];
-    const suggested =
-      full.find((w) => w.id === reserved?.id) ??
-      full.find((w) => w.sameCity && w.supplyTotalPaise <= cheapest * 1.02) ??
-      full.find((w) => w.supplyTotalPaise === cheapest) ??
-      null;
-
+  async attention() {
+    const [items, { rows }] = await Promise.all([
+      this.db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          kind: ATTENTION,
+          retailer: retailerProfiles.shopName,
+          wholesaler: wholesalerProfiles.businessName,
+          createdAt: orders.createdAt,
+          packedAt: orders.packedAt,
+          updatedAt: orders.updatedAt,
+        })
+        .from(orders)
+        .innerJoin(retailerProfiles, eq(retailerProfiles.userId, orders.retailerId))
+        .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
+        .where(and(inArray(orders.status, ['placed', 'forwarded', 'packed', 'assigned']), sql`${ATTENTION} IS NOT NULL`))
+        .orderBy(asc(orders.createdAt))
+        .limit(100),
+      this.db.execute<{ products: number; stock: number }>(sql`
+        SELECT (SELECT count(*)::int FROM products WHERE status = 'pending') AS products,
+               (SELECT count(*)::int FROM variant_changes WHERE status = 'pending') AS stock`),
+    ]);
     return {
-      orderId,
-      status: o.status,
-      deliveryArea: { city: address.city, state: address.state, pincode: address.pincode },
-      items: items.map((i) => ({
-        id: i.id,
-        productName: i.productName,
-        variantName: i.variantName,
-        qty: i.qty,
-        unitPricePaise: i.unitPricePaise,
-        offers: offers
-          .filter((off) => off.variantId === i.variantId)
-          .map((off) => ({ wholesalerId: off.wholesalerId, supplyPricePaise: off.supplyPricePaise, stockQty: off.stockQty })),
+      orders: items.map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        kind: o.kind as Attention,
+        retailer: o.retailer,
+        wholesaler: o.wholesaler ?? '',
+        since: (o.kind === 'shop_waiting' ? o.createdAt : o.kind === 'no_rider' ? (o.packedAt ?? o.updatedAt) : o.updatedAt).toISOString(),
       })),
-      wholesalers,
-      suggestedWholesalerId: suggested?.id ?? null,
+      pendingProducts: rows[0]?.products ?? 0,
+      pendingStockChanges: rows[0]?.stock ?? 0,
     };
   }
 
-  /**
-   * Sends a waiting order to the chosen wholesaler(s). Each item goes to one wholesaler; when
-   * they differ, the order is split into parts (one per wholesaler) that add up to the original.
-   * Stock comes out of each wholesaler's offer now, and their supply prices are frozen.
-   */
-  async forward(adminId: string, orderId: string, input: z.infer<typeof forwardBody>, ip: string): Promise<OrderDetail> {
-    const created: string[] = [];
-    const riderPay = input.riderPayPaise ?? (await this.settings.get()).deliveryEarningPaise;
-    await this.db.transaction(async (tx) => {
-      const [o] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
-      if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
-      if (o.status !== 'placed' || o.wholesalerId !== null) {
-        throw conflict('INVALID_STATUS_TRANSITION', 'Only orders waiting for a wholesaler can be forwarded');
-      }
-      // Serialises numbering of the parts of this checkout.
-      await tx.select({ id: checkouts.id }).from(checkouts).where(eq(checkouts.id, o.checkoutId)).for('update');
-
-      const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId)).orderBy(asc(orderItems.id));
-      const pick = new Map<string, string>();
-      for (const a of input.assignments ?? []) {
-        if (!items.some((i) => i.id === a.itemId)) throw badRequest('INVALID_ITEM', 'An item does not belong to this order');
-        pick.set(a.itemId, a.wholesalerId);
-      }
-      for (const i of items) {
-        if (!pick.has(i.id) && input.wholesalerId) pick.set(i.id, input.wholesalerId);
-        if (!pick.has(i.id)) throw badRequest('ITEM_UNASSIGNED', `Choose a wholesaler for ${i.productName}`);
-      }
-
-      const chosen = [...new Set(pick.values())];
-      const okWholesalers = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(and(inArray(users.id, chosen), eq(users.role, 'wholesaler'), eq(users.status, 'approved'), isNull(users.deletedAt)));
-      if (okWholesalers.length !== chosen.length) {
-        throw badRequest('INVALID_WHOLESALER', 'Choose approved wholesalers only');
-      }
-
-      let creditAccountId: string | null = null;
-      if (o.paymentMethod === 'pay_later') {
-        const [only] = chosen;
-        if (!only || chosen.length > 1) {
-          throw conflict('PAY_LATER_NO_SPLIT', 'A Pay Later order must go to one wholesaler');
-        }
-        creditAccountId = await this.payLater.accountForForward(tx, o, only);
-      }
-
-      // Take stock from each offer, locking offers in a fixed order so forwards cannot deadlock.
-      const sorted = [...items].sort((a, b) =>
-        `${pick.get(a.id)}${a.variantId}`.localeCompare(`${pick.get(b.id)}${b.variantId}`),
-      );
-      for (const i of sorted) {
-        const wholesalerId = pick.get(i.id) as string;
-        const [offer] = await tx
-          .select()
-          .from(supplierOffers)
-          .where(and(eq(supplierOffers.wholesalerId, wholesalerId), eq(supplierOffers.variantId, i.variantId)))
-          .for('update');
-        if (!offer?.isActive || offer.stockQty < i.qty) {
-          throw conflict(
-            'SUPPLIER_OUT_OF_STOCK',
-            `The chosen wholesaler has ${offer?.isActive ? offer.stockQty : 0} of ${i.productName} (${i.variantName}); ${i.qty} needed`,
-          );
-        }
-        await tx
-          .update(supplierOffers)
-          .set({ stockQty: sql`${supplierOffers.stockQty} - ${i.qty}` })
-          .where(eq(supplierOffers.id, offer.id));
-        await tx.update(orderItems).set({ supplyUnitPricePaise: offer.supplyPricePaise }).where(eq(orderItems.id, i.id));
-        i.supplyUnitPricePaise = offer.supplyPricePaise;
-      }
-
-      // Parts in order of first appearance; the first part keeps the original order.
-      const parts = chosen.map((wholesalerId) => ({
-        wholesalerId,
-        items: items.filter((i) => pick.get(i.id) === wholesalerId),
-      }));
-      const totals = splitTotals(
-        parts.map((p) => p.items.reduce((s, i) => s + i.lineTotalPaise, 0)),
-        o,
-      );
-      const [existing] = await tx
-        .select({ n: sql<number>`count(*)::int` })
-        .from(orders)
-        .where(eq(orders.checkoutId, o.checkoutId));
-      let nextPart = (existing?.n ?? 1) + 1;
-
-      for (const [idx, part] of parts.entries()) {
-        const t = totals[idx] as (typeof totals)[number];
-        const supply = part.items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0);
-        const values = {
-          wholesalerId: part.wholesalerId,
-          ...(creditAccountId ? { creditAccountId } : {}),
-          status: 'forwarded' as const,
-          subtotalPaise: t.subtotalPaise,
-          discountPaise: t.discountPaise,
-          deliveryFeePaise: t.deliveryFeePaise,
-          totalPaise: t.totalPaise,
-          commissionPaise: marginFor(t, supply),
-          deliveryEarningPaise: riderPay,
-        };
-        let partId = orderId;
-        if (idx === 0) {
-          await tx.update(orders).set(values).where(eq(orders.id, orderId));
-        } else {
-          const [row] = await tx
-            .insert(orders)
-            .values({
-              ...values,
-              orderNumber: partNumber(o.orderNumber, nextPart++),
-              checkoutId: o.checkoutId,
-              retailerId: o.retailerId,
-              addressSnapshot: o.addressSnapshot,
-              createdAt: o.createdAt,
-            })
-            .returning({ id: orders.id, orderNumber: orders.orderNumber });
-          partId = (row as { id: string }).id;
-          created.push(partId);
-          await tx
-            .update(orderItems)
-            .set({ orderId: partId })
-            .where(
-              inArray(
-                orderItems.id,
-                part.items.map((i) => i.id),
-              ),
-            );
-          await tx.insert(orderEvents).values({
-            orderId: partId,
-            status: 'placed',
-            actorId: o.retailerId,
-            note: `Split from ${o.orderNumber}`,
-            createdAt: o.createdAt,
-          });
-        }
-        await tx.insert(orderEvents).values({ orderId: partId, status: 'forwarded', actorId: adminId });
-      }
-
-      await audit(tx, {
-        actorId: adminId,
-        action: 'order.forward',
-        entity: 'order',
-        entityId: orderId,
-        data: { parts: parts.map((p) => ({ wholesalerId: p.wholesalerId, items: p.items.map((i) => i.id) })), riderPayPaise: riderPay },
-        ip,
-      });
-    });
-    for (const id of [orderId, ...created]) this.notifications.orderChanged(id, 'forwarded');
-    return this.get('admin', adminId, orderId);
-  }
+  // ================================================================ settling
 
   /**
-   * A wholesaler that cannot fulfil a forwarded order hands it back to the admin, who forwards
-   * it to someone else. Their stock is restored. The retailer's order is not cancelled.
+   * The wholesaler confirms having the amount. When the rider collects it, that can only be after
+   * the rider took it; settle-later orders are settled through their recorded payments instead.
    */
-  async handBack(wholesalerId: string, orderId: string, reason: string, ip: string): Promise<{ ok: true }> {
+  async markSettled(wholesalerId: string, orderId: string, ip: string): Promise<OrderDetail> {
     await this.db.transaction(async (tx) => {
       const [o] = await tx
-        .select({ status: orders.status })
+        .select({ status: orders.status, method: orders.paymentMethod, direct: orders.direct, collectedAt: orders.collectedAt, settledAt: orders.settledAt })
         .from(orders)
         .where(and(eq(orders.id, orderId), eq(orders.wholesalerId, wholesalerId)))
         .for('update');
-      if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
-      if (o.status !== 'forwarded' && o.status !== 'accepted') {
-        throw conflict('INVALID_STATUS_TRANSITION', `An order that is ${o.status.replace(/_/g, ' ')} cannot be handed back`);
+      if (!o || !o.direct) throw notFound('ORDER_NOT_FOUND', 'Order not found');
+      if (o.settledAt) return; // a second tap changes nothing
+      if (o.method === 'pay_later') throw conflict('USE_SETTLE_LATER', 'Record what you received on the Settle Later screen');
+      if (o.method === 'on_delivery' && !o.collectedAt) {
+        throw conflict('NOT_COLLECTED', 'The rider has not collected this amount yet');
       }
-      await this.restoreStock(tx, orderId, wholesalerId);
-      await tx.update(orderItems).set({ supplyUnitPricePaise: null }).where(eq(orderItems.orderId, orderId));
-      await tx
-        .update(orders)
-        .set({ status: 'placed', wholesalerId: null, commissionPaise: 0 })
-        .where(eq(orders.id, orderId));
-      await tx.insert(orderEvents).values({ orderId, status: 'placed', actorId: wholesalerId, note: `Returned by wholesaler: ${reason}` });
-      await audit(tx, {
-        actorId: wholesalerId,
-        action: 'order.hand_back',
-        entity: 'order',
-        entityId: orderId,
-        data: { from: o.status, reason },
-        ip,
-      });
+      if (['placed', 'forwarded', 'cancelled'].includes(o.status)) {
+        throw conflict('INVALID_STATUS_TRANSITION', 'Accept the order first');
+      }
+      await tx.update(orders).set({ settledAt: new Date() }).where(eq(orders.id, orderId));
+      await audit(tx, { actorId: wholesalerId, action: 'order.settled', entity: 'order', entityId: orderId, data: { method: o.method }, ip });
     });
-    // No push: admins work in the web panel, which refreshes itself and marks the order as handed back.
-    return { ok: true };
+    return this.get('wholesaler', wholesalerId, orderId);
   }
 
   // ================================================================ status changes
@@ -908,14 +684,19 @@ export class OrdersService {
       for (const t of targets) {
         await tx
           .update(orders)
-          .set({ status: rule.to, ...(rule.to === 'cancelled' ? { cancelReason: note } : {}) })
+          .set({
+            status: rule.to,
+            ...(rule.to === 'cancelled' ? { cancelReason: note, cancelledBy: viewer } : {}),
+            ...(rule.to === 'packed' ? { packedAt: new Date(), lastOfferedAt: new Date() } : {}),
+          })
           .where(eq(orders.id, t.id));
         await tx.insert(orderEvents).values({ orderId: t.id, status: rule.to, actorId: userId, note });
         // Packed = ready to dispatch: the GST invoice is issued now.
         if (rule.to === 'packed') await assignInvoice(tx, t.id);
         // Goods never left the wholesaler, so the stock goes back on sale.
-        if (rule.to === 'cancelled' && t.wholesalerId) await this.restoreStock(tx, t.id, t.wholesalerId);
-        if (viewer === 'admin') {
+        // Old orders that never reached a wholesaler had taken no stock.
+        if (rule.to === 'cancelled' && t.wholesalerId) await this.restoreStock(tx, t.id);
+        if (viewer === 'admin' || action === 'reject') {
           await audit(tx, {
             actorId: userId,
             action: `order.${action}`,
@@ -929,7 +710,7 @@ export class OrdersService {
       return targets.map((t) => t.id);
     });
     for (const id of changed) {
-      this.notifications.orderChanged(id, rule.to);
+      this.notifications.orderChanged(id, rule.to, action === 'reject' ? { rejected: true } : {});
       // A packed order may be on riders' screens as an open job.
       if (rule.to === 'cancelled') this.notifications.jobGone(id);
     }
@@ -937,7 +718,7 @@ export class OrdersService {
     return this.get(viewer, userId, orderId);
   }
 
-  private async restoreStock(tx: Tx, orderId: string, wholesalerId: string): Promise<void> {
+  private async restoreStock(tx: Tx, orderId: string): Promise<void> {
     const items = await tx
       .select({ variantId: orderItems.variantId, qty: orderItems.qty })
       .from(orderItems)
@@ -945,9 +726,9 @@ export class OrdersService {
       .orderBy(asc(orderItems.variantId));
     for (const i of items) {
       await tx
-        .update(supplierOffers)
-        .set({ stockQty: sql`${supplierOffers.stockQty} + ${i.qty}` })
-        .where(and(eq(supplierOffers.wholesalerId, wholesalerId), eq(supplierOffers.variantId, i.variantId)));
+        .update(productVariants)
+        .set({ stockQty: sql`${productVariants.stockQty} + ${i.qty}` })
+        .where(eq(productVariants.id, i.variantId));
     }
   }
 }

@@ -1,7 +1,7 @@
 import { Box, Table, Text, useComputedColorScheme } from '@mantine/core';
 import { useElementSize } from '@mantine/hooks';
 import { useState } from 'react';
-import { count, date, rupees } from '../lib/format';
+import { count, date, units } from '../lib/format';
 import classes from './DailyColumns.module.css';
 
 export interface DailyPoint {
@@ -90,7 +90,7 @@ export function DailyColumns({ data }: { data: DailyPoint[] }) {
                   height={plotH}
                   fill="transparent"
                   tabIndex={0}
-                  aria-label={`${date(d.date)}: ${count(d.orders)} orders, ${rupees(d.gmvPaise, { decimals: false })}`}
+                  aria-label={`${date(d.date)}: ${count(d.orders)} orders, ${units(d.gmvPaise, { decimals: false })}`}
                   onMouseEnter={() => setActive(i)}
                   onFocus={() => setActive(i)}
                   onBlur={() => setActive(null)}
@@ -120,7 +120,7 @@ export function DailyColumns({ data }: { data: DailyPoint[] }) {
             </Text>
             <Text size="xs">{count(hovered.orders)} orders</Text>
             <Text size="xs" c="dimmed">
-              {rupees(hovered.gmvPaise, { decimals: false })} GMV
+              {units(hovered.gmvPaise, { decimals: false })} GMV
             </Text>
           </div>
         )}
@@ -140,7 +140,7 @@ export function DailyColumns({ data }: { data: DailyPoint[] }) {
               <Table.Tr key={d.date}>
                 <Table.Td>{date(d.date)}</Table.Td>
                 <Table.Td ta="right">{count(d.orders)}</Table.Td>
-                <Table.Td ta="right">{rupees(d.gmvPaise, { decimals: false })}</Table.Td>
+                <Table.Td ta="right">{units(d.gmvPaise, { decimals: false })}</Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>

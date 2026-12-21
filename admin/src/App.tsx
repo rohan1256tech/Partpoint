@@ -24,6 +24,7 @@ const ReportsPage = lazy(() => import('./pages/money/ReportsPage').then((m) => (
 const PayLaterPage = lazy(() => import('./pages/money/PayLaterPage').then((m) => ({ default: m.PayLaterPage })));
 const SettingsPage = lazy(() => import('./pages/admin/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const DeletionRequestsPage = lazy(() => import('./pages/admin/DeletionRequestsPage').then((m) => ({ default: m.DeletionRequestsPage })));
+const StockChangesPage = lazy(() => import('./pages/catalog/StockChangesPage').then((m) => ({ default: m.StockChangesPage })));
 const ProductsPage = lazy(() => import('./pages/catalog/ProductsPage').then((m) => ({ default: m.ProductsPage })));
 
 const Spinner = () => (
@@ -50,13 +51,14 @@ export function App() {
             <Route path="delivery-partners" element={<DeliveryPartnersPage />} />
             <Route path="catalog/categories" element={<CategoriesPage />} />
             <Route path="catalog/brands" element={<BrandsPage />} />
+            <Route path="catalog/stock-changes" element={<StockChangesPage />} />
             <Route path="catalog/products" element={<ProductsPage />} />
             <Route path="marketing/coupons" element={<CouponsPage />} />
             <Route path="marketing/banners" element={<BannersPage />} />
             <Route path="marketing/reviews" element={<ReviewsPage />} />
             <Route path="marketing/announcements" element={<AnnouncementsPage />} />
-            <Route path="finance" element={<FinancePage />} />
-            <Route path="pay-later" element={<PayLaterPage />} />
+            <Route path="settlements" element={<FinancePage />} />
+            <Route path="shop-pairs" element={<PayLaterPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="account-deletions" element={<DeletionRequestsPage />} />

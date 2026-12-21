@@ -1,5 +1,7 @@
 package `in`.partpoint.app.shop
 
+import `in`.partpoint.app.AtShopCard
+import `in`.partpoint.app.GeoPoint
 import `in`.partpoint.core.ui.Load
 import `in`.partpoint.core.ui.LoadingViewModel
 import androidx.compose.foundation.background
@@ -40,7 +42,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.DeliveryDining
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Star
@@ -54,8 +56,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -109,18 +109,30 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-const val SEARCH_HINT = "Search parts, models, brands"
+const val SEARCH_HINT = "Search shops, parts, models"
+
+/** Shops shown on the home screen; the rest are one tap away. */
+private const val HOME_SHOPS = 5
 
 // ------------------------------------------------------------------------------------- home
 
-data class HomeData(val banners: List<Banner>, val categories: List<Category>, val brands: List<Brand>, val deliveryCity: String? = null)
+data class HomeData(
+    val banners: List<Banner>,
+    val shops: List<Shop>,
+    val categories: List<Category>,
+    val brands: List<Brand>,
+    /** Where orders go, and what the shops' distances are measured from. */
+    val address: Address? = null,
+)
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(private val api: ShopApi, val feed: ProductFeed) : LoadingViewModel<HomeData>() {
@@ -133,13 +145,27 @@ class HomeViewModel @Inject constructor(private val api: ShopApi, val feed: Prod
         val banners = async { runCatching { api.banners().items }.getOrDefault(emptyList()) }
         val categories = async { api.categories().items }
         val brands = async { runCatching { api.brands().items }.getOrDefault(emptyList()) }
-        val city = async { runCatching { api.addresses().items.let { a -> (a.firstOrNull { it.isDefault } ?: a.firstOrNull())?.city } }.getOrNull() }
-        HomeData(banners.await(), categories.await(), brands.await(), city.await())
+        val shops = async { api.shops().items }
+        val address = async { runCatching { api.addresses().items.let { a -> a.firstOrNull { it.isDefault } ?: a.firstOrNull() } }.getOrNull() }
+        HomeData(banners.await(), shops.await(), categories.await(), brands.await(), address.await())
     }
 
     fun refreshAll() {
         reload(pullToRefresh = true)
         feed.restart()
+    }
+
+    private val _askLocation = MutableStateFlow(true)
+    val askLocation: StateFlow<Boolean> = _askLocation.asStateFlow()
+
+    /** "Not now": ask again the next time the app is opened. */
+    fun skipLocation() {
+        _askLocation.value = false
+    }
+
+    suspend fun saveLocation(address: Address, at: GeoPoint) {
+        apiCall { api.updateAddress(address.id, address.toInput().copy(latitude = at.latitude, longitude = at.longitude)) }
+        reload()
     }
 }
 
@@ -150,15 +176,21 @@ fun HomeScreen(
     onCategory: (Category) -> Unit,
     onBrand: (Brand) -> Unit,
     onProduct: (String) -> Unit,
-    onShop: () -> Unit,
+    onShop: (String) -> Unit,
+    onShops: () -> Unit,
+    onCategories: () -> Unit,
     onOrders: () -> Unit,
     onAddresses: () -> Unit,
     vm: HomeViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 60_000) { vm.reload() }
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 30_000) {
+        vm.reload()
+        vm.feed.refresh()
+    }
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val feed by vm.feed.state.collectAsStateWithLifecycle()
+    val askLocation by vm.askLocation.collectAsStateWithLifecycle()
     val grid = rememberLazyGridState()
     LoadMoreWhenNearEnd(grid) { vm.feed.loadMore() }
     `in`.partpoint.core.ui.LightStatusBarIcons()
@@ -180,11 +212,17 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { HomeHeader(onSearch, s.data.deliveryCity, onAddresses, Modifier.bleed(16.dp)) }
+                    item(span = { GridItemSpan(maxLineSpan) }) { HomeHeader(onSearch, s.data.address?.city, onAddresses, Modifier.bleed(16.dp)) }
                     if (s.data.banners.isEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) { PromoCard(onShop) }
+                        item(span = { GridItemSpan(maxLineSpan) }) { PromoCard(onShops) }
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) { QuickActions(onShop, onOrders) }
+                    item(span = { GridItemSpan(maxLineSpan) }) { QuickActions(onShops, onCategories, onOrders) }
+                    val address = s.data.address
+                    if (address != null && !address.hasLocation && askLocation) {
+                        item(key = "at-shop", span = { GridItemSpan(maxLineSpan) }) {
+                            AtShopCard("We save this place for \"${address.label}\", so riders find your door and you see how far each shop is.", onLocated = { vm.saveLocation(address, it) }, onSkip = vm::skipLocation)
+                        }
+                    }
                     if (s.data.banners.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             BannerCarousel(s.data.banners) { b ->
@@ -196,10 +234,17 @@ fun HomeScreen(
                             }
                         }
                     }
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (address?.hasLocation == true) "Shops near you" else "Wholesaler shops", action = if (s.data.shops.size > HOME_SHOPS) "See all" to onShops else null) }
+                    if (s.data.shops.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text("No shops are open yet. They appear here as soon as their products are published.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(s.data.shops.take(HOME_SHOPS), key = { "shop-" + it.id }, span = { GridItemSpan(maxLineSpan) }) { shop -> ShopCard(shop) { onShop(shop.id) } }
                     if (s.data.categories.isNotEmpty()) {
                         // Shoppers think in part types (displays, batteries…), so show subcategories first.
                         val tiles = s.data.categories.flatMap { it.children.ifEmpty { listOf(it) } }
-                        item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shop by category") }
+                        item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Find by category", action = "See all" to onCategories) }
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             LazyRow(Modifier.bleed(16.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(tiles, key = { it.id }) { c -> CategoryTile(c) { onCategory(c) } }
@@ -214,7 +259,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Fresh in stock") }
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("New in the shops") }
                     productItems(feed, onProduct, onRetry = vm.feed::loadMore)
                 }
              }
@@ -244,7 +289,7 @@ private fun HomeHeader(onSearch: () -> Unit, city: String?, onAddresses: () -> U
             }
             Surface(onClick = onAddresses, shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = 0.08f), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(32.dp).background(BrandColors.Yellow, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(32.dp).background(BrandColors.Orange, CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = BrandColors.Ink, modifier = Modifier.size(18.dp))
                     }
                     Column(Modifier.padding(start = 10.dp).weight(1f)) {
@@ -261,8 +306,8 @@ private fun HomeHeader(onSearch: () -> Unit, city: String?, onAddresses: () -> U
 
 /** The promise over a photo of real parts, when the admin has no banners running. */
 @Composable
-private fun PromoCard(onShop: () -> Unit) {
-    Surface(onClick = onShop, shape = RoundedCornerShape(22.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+private fun PromoCard(onShops: () -> Unit) {
+    Surface(onClick = onShops, shape = RoundedCornerShape(22.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Box(Modifier.height(188.dp)) {
             androidx.compose.foundation.Image(
                 androidx.compose.ui.res.painterResource(BrandPhotos.Parts),
@@ -276,11 +321,11 @@ private fun PromoCard(onShop: () -> Unit) {
                 ),
             )
             Column(Modifier.padding(18.dp).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
-                Text("WHOLESALE PRICES", style = MaterialTheme.typography.labelSmall, color = BrandColors.Yellow, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+                Text("WHOLESALE RATES", style = MaterialTheme.typography.labelSmall, color = BrandColors.Orange, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
                 Text("Mobile spare parts\nfor your repair shop", style = MaterialTheme.typography.titleLarge, color = Color.White, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 6.dp))
-                Text("Tested parts · GST invoice · fast delivery", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(top = 6.dp))
-                Surface(shape = RoundedCornerShape(10.dp), color = BrandColors.Yellow, modifier = Modifier.padding(top = 12.dp)) {
-                    Text("Shop now", color = BrandColors.Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                Text("Straight from the wholesaler · GST invoice · fast delivery", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(top = 6.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = BrandColors.Orange, modifier = Modifier.padding(top = 12.dp)) {
+                    Text("Visit the shops", color = BrandColors.Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
                 }
             }
         }
@@ -289,11 +334,11 @@ private fun PromoCard(onShop: () -> Unit) {
 
 /** The three things a shop owner does most, one tap each. */
 @Composable
-private fun QuickActions(onShop: () -> Unit, onOrders: () -> Unit) {
+private fun QuickActions(onShops: () -> Unit, onCategories: () -> Unit, onOrders: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        QuickTile(Icons.Outlined.Smartphone, "Shop parts", "All categories", Modifier.weight(1f), onShop)
-        QuickTile(Icons.Outlined.ReceiptLong, "My orders", "Invoices", Modifier.weight(1f), onOrders)
-        QuickTile(Icons.Outlined.LocalShipping, "Track", "Live status", Modifier.weight(1f), onOrders)
+        QuickTile(Icons.Outlined.Storefront, "Shops", "All wholesalers", Modifier.weight(1f), onShops)
+        QuickTile(Icons.Outlined.Smartphone, "Parts", "By category", Modifier.weight(1f), onCategories)
+        QuickTile(Icons.Outlined.LocalShipping, "My orders", "Live tracking", Modifier.weight(1f), onOrders)
     }
 }
 
@@ -404,7 +449,7 @@ private fun BrandChip(b: Brand, onClick: () -> Unit) {
 
 // ------------------------------------------------------------------------------------- product feed (paged)
 
-data class ProductQuery(val q: String? = null, val categoryId: String? = null, val brandId: String? = null)
+data class ProductQuery(val q: String? = null, val categoryId: String? = null, val brandId: String? = null, val shopId: String? = null)
 
 data class FeedState(
     val items: List<ProductSummary> = emptyList(),
@@ -422,6 +467,8 @@ class ProductFeed @Inject constructor(private val api: ShopApi) {
     private var query = ProductQuery()
     private var cursor: String? = null
     private var job: Job? = null
+    private var refreshing: Job? = null
+    private var pages = 0
 
     fun start(scope: kotlinx.coroutines.CoroutineScope, query: ProductQuery) {
         this.scope = scope
@@ -431,7 +478,9 @@ class ProductFeed @Inject constructor(private val api: ShopApi) {
 
     fun restart() {
         job?.cancel()
+        refreshing?.cancel()
         cursor = null
+        pages = 0
         _state.value = FeedState()
         loadMore()
     }
@@ -443,11 +492,34 @@ class ProductFeed @Inject constructor(private val api: ShopApi) {
         job = scope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
-                val page = apiCall { api.products(query.q, query.categoryId, query.brandId, cursor) }
+                val page = apiCall { api.products(query.q, query.categoryId, query.brandId, query.shopId, cursor) }
                 cursor = page.nextCursor
-                _state.update { it.copy(items = it.items + page.items, loading = false, endReached = page.nextCursor == null, initialLoadDone = true) }
+                pages++
+                _state.update { it.copy(items = (it.items + page.items).distinctBy { p -> p.id }, loading = false, endReached = page.nextCursor == null, initialLoadDone = true) }
             } catch (e: ApiException) {
                 _state.update { it.copy(loading = false, error = e.message, initialLoadDone = true) }
+            }
+        }
+    }
+
+    /** Newest stock, rates and products, without a spinner and without losing the reader's place. */
+    fun refresh() {
+        val scope = scope ?: return
+        if (_state.value.loading || !_state.value.initialLoadDone) return
+        refreshing?.cancel()
+        refreshing = scope.launch {
+            try {
+                val page = apiCall { api.products(query.q, query.categoryId, query.brandId, query.shopId, null) }
+                if (pages <= 1) {
+                    if (!_state.value.loading) cursor = page.nextCursor
+                    pages = 1
+                    _state.update { it.copy(items = page.items, error = null, endReached = page.nextCursor == null) }
+                } else {
+                    val fresh = page.items.associateBy { it.id }
+                    _state.update { it.copy(items = it.items.map { p -> fresh[p.id] ?: p }) }
+                }
+            } catch (_: ApiException) {
+                // What is on screen stays; the next try is seconds away.
             }
         }
     }
@@ -465,8 +537,8 @@ fun LoadMoreWhenNearEnd(grid: LazyGridState, loadMore: () -> Unit) {
     LaunchedEffect(grid) { snapshotFlow { nearEnd }.distinctUntilChanged().filter { it }.collect { loadMore() } }
 }
 
-fun androidx.compose.foundation.lazy.grid.LazyGridScope.productItems(feed: FeedState, onProduct: (String) -> Unit, onRetry: () -> Unit, emptyText: String = "No products here yet") {
-    items(feed.items, key = { it.id }) { p -> ProductCard(p) { onProduct(p.id) } }
+fun androidx.compose.foundation.lazy.grid.LazyGridScope.productItems(feed: FeedState, onProduct: (String) -> Unit, onRetry: () -> Unit, emptyText: String = "No products here yet", showShop: Boolean = true) {
+    items(feed.items, key = { it.id }) { p -> ProductCard(p, showShop = showShop) { onProduct(p.id) } }
     when {
         feed.loading -> item(span = { GridItemSpan(maxLineSpan) }) {
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -484,7 +556,7 @@ fun androidx.compose.foundation.lazy.grid.LazyGridScope.productItems(feed: FeedS
 }
 
 @Composable
-fun ProductCard(p: ProductSummary, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun ProductCard(p: ProductSummary, modifier: Modifier = Modifier, showShop: Boolean = true, onClick: () -> Unit) {
     val off = discountPercent(p.mrpPaise, p.minPricePaise)
     Card(
         onClick = onClick,
@@ -515,6 +587,12 @@ fun ProductCard(p: ProductSummary, modifier: Modifier = Modifier, onClick: () ->
             )
             Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, minLines = 2)
             if (p.minPricePaise != null) PriceLine(p.minPricePaise, p.mrpPaise, Modifier.padding(top = 4.dp), showOff = false)
+            if (showShop && p.shop != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Storefront, contentDescription = "Shop", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    Text(p.shop.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (p.ratingCount > 0) {
                     Icon(Icons.Outlined.Star, contentDescription = null, tint = BrandColors.Amber, modifier = Modifier.size(14.dp))
@@ -532,8 +610,12 @@ fun ProductCard(p: ProductSummary, modifier: Modifier = Modifier, onClick: () ->
 // ------------------------------------------------------------------------------------- product list (category, brand, search)
 
 @HiltViewModel
-class ProductListViewModel @Inject constructor(val feed: ProductFeed) : ViewModel() {
+class ProductListViewModel @Inject constructor(private val api: ShopApi, val feed: ProductFeed) : ViewModel() {
     private val queryText = MutableStateFlow("")
+    private var searching = false
+    private val _shops = MutableStateFlow<List<Shop>>(emptyList())
+    /** Shops matching the search, shown above the parts. */
+    val shops: StateFlow<List<Shop>> = _shops.asStateFlow()
     private var base = ProductQuery()
 
     fun open(query: ProductQuery) {
@@ -543,10 +625,18 @@ class ProductListViewModel @Inject constructor(val feed: ProductFeed) : ViewMode
 
     @OptIn(FlowPreview::class)
     fun startSearch() {
+        if (searching) return
+        searching = true
         viewModelScope.launch {
-            queryText.debounce(350).distinctUntilChanged().collect { q ->
-                val trimmed = q.trim()
-                if (trimmed.length >= 2) feed.start(viewModelScope, base.copy(q = trimmed))
+            queryText.debounce(350).map(::searchTerm).distinctUntilChanged().collectLatest { q ->
+                _shops.value = emptyList()
+                if (q == null) return@collectLatest
+                feed.start(viewModelScope, base.copy(q = q))
+                _shops.value = try {
+                    apiCall { api.shops(q) }.items
+                } catch (_: ApiException) {
+                    emptyList() // the parts below show the error
+                }
             }
         }
     }
@@ -559,15 +649,17 @@ class ProductListViewModel @Inject constructor(val feed: ProductFeed) : ViewMode
 /** Products in a category or brand ([title] set), or the search screen ([title] null). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProductListScreen(title: String?, query: ProductQuery, onBack: () -> Unit, onProduct: (String) -> Unit, vm: ProductListViewModel = hiltViewModel()) {
+fun ProductListScreen(title: String?, query: ProductQuery, onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (String) -> Unit, vm: ProductListViewModel = hiltViewModel()) {
     val isSearch = title == null
-    LaunchedEffect(query) { if (isSearch) vm.startSearch() else vm.open(query) }
+    LaunchedEffect(query) { if (isSearch) vm.startSearch() else if (!vm.feed.state.value.initialLoadDone) vm.open(query) }
     val feed by vm.feed.state.collectAsStateWithLifecycle()
+    val shops by vm.shops.collectAsStateWithLifecycle()
     var text by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (isSearch) focus.requestFocus() }
+    LaunchedEffect(Unit) { if (isSearch) { vm.onQuery(text); if (text.isEmpty()) focus.requestFocus() } }
     val grid = rememberLazyGridState()
     LoadMoreWhenNearEnd(grid) { vm.feed.loadMore() }
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 30_000) { vm.feed.refresh() }
 
     Scaffold(
         topBar = {
@@ -575,21 +667,14 @@ fun ProductListScreen(title: String?, query: ProductQuery, onBack: () -> Unit, o
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") } },
                 title = {
                     if (isSearch) {
-                        TextField(
-                            value = text,
-                            onValueChange = {
+                        SearchField(
+                            text,
+                            {
                                 text = it
                                 vm.onQuery(it)
                             },
-                            placeholder = { Text(SEARCH_HINT) },
-                            singleLine = true,
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                            ),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                            SEARCH_HINT,
+                            Modifier.padding(end = 12.dp).focusRequester(focus),
                         )
                     } else {
                         Text(title ?: "")
@@ -600,7 +685,7 @@ fun ProductListScreen(title: String?, query: ProductQuery, onBack: () -> Unit, o
     ) { padding ->
         if (isSearch && text.trim().length < 2) {
             Box(Modifier.padding(padding)) {
-                MessageState(Icons.Outlined.Search, "Find the right part", "Type a part, phone model or brand, e.g. \"Note 12 battery\" or \"20W charger\".")
+                MessageState(Icons.Outlined.Search, "Find the right part", "Type a shop, part, phone model or brand, e.g. \"Note 12 battery\" or \"20W charger\".")
             }
         } else {
             LazyVerticalGrid(
@@ -611,6 +696,11 @@ fun ProductListScreen(title: String?, query: ProductQuery, onBack: () -> Unit, o
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(padding).fillMaxSize(),
             ) {
+                if (isSearch && shops.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shops") }
+                    items(shops.take(HOME_SHOPS), key = { "shop-" + it.id }, span = { GridItemSpan(maxLineSpan) }) { shop -> ShopCard(shop) { onShop(shop.id) } }
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Parts") }
+                }
                 productItems(feed, onProduct, onRetry = vm.feed::loadMore, emptyText = if (isSearch) "No parts match \"${text.trim()}\"" else "No products here yet")
             }
         }
@@ -630,9 +720,9 @@ class CategoriesViewModel @Inject constructor(private val api: ShopApi) : Loadin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CategoriesScreen(onCategory: (Category) -> Unit, vm: CategoriesViewModel = hiltViewModel()) {
+fun CategoriesScreen(onBack: () -> Unit, onCategory: (Category) -> Unit, vm: CategoriesViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
-    Scaffold(topBar = { TopAppBar(title = { Text("Categories") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Categories") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") } }) }) { padding ->
         when (val s = state) {
             Load.Loading -> LoadingScreen()
             is Load.Failed -> ErrorState(s.message) { vm.reload() }

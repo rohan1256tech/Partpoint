@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { auditLogs, coupons, productVariants, settings, supplierOffers } from '../src/db/schema.js';
-import { allocate, couponDiscount, marginFor, orderTotals, splitTotals } from '../src/modules/orders/pricing.js';
-import { partNumber } from '../src/modules/orders/orders.service.js';
-import { api, catalogProduct, createTestApp, forward, resetDb, signIn, supply, type TestContext } from './helpers.js';
+import { auditLogs, coupons, orders, productVariants, settings } from '../src/db/schema.js';
+import { allocate, commissionFor, couponDiscount, orderTotals } from '../src/modules/orders/pricing.js';
+import { api, catalogProduct, createTestApp, pack, resetDb, signIn, type TestContext } from './helpers.js';
 
 // ---------------------------------------------------------------- pure money maths
 
@@ -21,21 +20,11 @@ describe('order pricing', () => {
     }
   });
 
-  it('splits an order into parts that add up to it, with the delivery fee on the first part', () => {
-    const whole = orderTotals(400_000, 10_001, 4_000);
-    const parts = splitTotals([300_000, 100_000], whole);
-    expect(parts).toEqual([
-      { subtotalPaise: 300_000, discountPaise: 7_501, deliveryFeePaise: 4_000, totalPaise: 296_499 },
-      { subtotalPaise: 100_000, discountPaise: 2_500, deliveryFeePaise: 0, totalPaise: 97_500 },
-    ]);
-    expect(parts.reduce((s, p) => s + p.totalPaise, 0)).toBe(whole.totalPaise);
-  });
-
-  it('computes the margin on goods after discount, and numbers split parts', () => {
-    expect(marginFor({ subtotalPaise: 100_000, discountPaise: 10_000 }, 80_000)).toBe(10_000);
+  it('takes the commission on goods, less a coupon', () => {
+    expect(commissionFor({ subtotalPaise: 100_000, discountPaise: 0 }, 500)).toBe(5_000);
+    expect(commissionFor({ subtotalPaise: 100_000, discountPaise: 2_000 }, 500)).toBe(3_000);
+    expect(commissionFor({ subtotalPaise: 333, discountPaise: 0 }, 500)).toBe(17); // whole paise
     expect(orderTotals(5_000, 9_000, 0).discountPaise).toBe(5_000); // never more than the goods
-    expect(partNumber('PP-20261127-000042', 2)).toBe('PP-20261127-000042-2');
-    expect(partNumber('PP-20261127-000042-2', 3)).toBe('PP-20261127-000042-3');
   });
 
   it('caps coupon discounts', () => {
@@ -54,10 +43,7 @@ let w1: { id: string; token: string };
 let w2: { id: string; token: string };
 let retailer: { id: string; token: string };
 let addressId: string;
-/**
- * display: ₹380 (10+ at ₹350). w1 (Nashik) supplies 120 at ₹340, w2 (Pune) supplies 3 at ₹330.
- * battery: ₹900, MOQ 2. Only w2 supplies it: 5 at ₹800.
- */
+/** display: 380 units (10+ at 350), 120 in w1's shop (Nashik). battery: 900 units, at least 2, 5 in w2's shop (Pune). */
 let display: string;
 let battery: string;
 
@@ -73,22 +59,21 @@ beforeEach(async () => {
 
   display = (
     await catalogProduct(http, admin, {
+      wholesalerId: w1.id,
       categoryId,
       name: 'Display for Galaxy A15',
       hsnCode: '85177900',
-      variants: [{ name: 'Black', mrpPaise: 45_000, pricePaise: 38_000, slabs: [{ minQty: 10, pricePaise: 35_000 }] }],
+      variants: [{ name: 'Black', mrpPaise: 45_000, pricePaise: 38_000, stockQty: 120, slabs: [{ minQty: 10, pricePaise: 35_000 }] }],
     })
   ).variantId;
   battery = (
     await catalogProduct(http, admin, {
+      wholesalerId: w2.id,
       categoryId,
       name: 'Battery for Redmi Note 12',
-      variants: [{ name: '5000 mAh', mrpPaise: 120_000, pricePaise: 90_000, minOrderQty: 2 }],
+      variants: [{ name: '5000 mAh', mrpPaise: 120_000, pricePaise: 90_000, stockQty: 5, minOrderQty: 2 }],
     })
   ).variantId;
-  await supply(http, w1.token, display, 34_000, 120);
-  await supply(http, w2.token, display, 33_000, 3);
-  await supply(http, w2.token, battery, 80_000, 5);
 
   addressId = (
     await http.post('/v1/me/addresses', retailer.token, {
@@ -105,21 +90,16 @@ afterEach(async () => {
   await t.close();
 });
 
-const stockOf = async (wholesalerId: string, variantId: string) =>
-  (
-    await t.db
-      .select({ s: supplierOffers.stockQty })
-      .from(supplierOffers)
-      .where(and(eq(supplierOffers.wholesalerId, wholesalerId), eq(supplierOffers.variantId, variantId)))
-  )[0]?.s;
+const stockOf = async (variantId: string) =>
+  (await t.db.select({ s: productVariants.stockQty }).from(productVariants).where(eq(productVariants.id, variantId)))[0]?.s;
 
 const place = (token = retailer.token, extra: Record<string, unknown> = {}) =>
   http.post('/v1/orders', token, { addressId, idempotencyKey: `key-${Math.random()}`, ...extra });
 
-async function orderOf(lines: [string, number][]) {
-  for (const [variant, qty] of lines) await http.put(`/v1/cart/items/${variant}`, retailer.token, { qty });
+async function orderOf(variant: string, qty: number): Promise<string> {
+  await http.put(`/v1/cart/items/${variant}`, retailer.token, { qty });
   const res = await place();
-  expect(res.statusCode).toBe(201);
+  expect(res.statusCode, res.body).toBe(201);
   return res.json().orders[0].id as string;
 }
 
@@ -146,6 +126,14 @@ describe('addresses', () => {
     expect((await list())[0]).toMatchObject({ id: addressId, isDefault: true });
   });
 
+  it('forgets the map point when the address itself changes', async () => {
+    const path = `/v1/me/addresses/${addressId}`;
+    await http.patch(path, retailer.token, { latitude: 19.9975, longitude: 73.7898 });
+    expect((await http.patch(path, retailer.token, { contactName: 'Ravi K' })).json()).toMatchObject({ latitude: 19.9975, longitude: 73.7898 });
+    expect((await http.patch(path, retailer.token, { line1: 'Shop 9, New Road' })).json()).toMatchObject({ latitude: null, longitude: null });
+    expect((await http.patch(path, retailer.token, { line1: 'Shop 10', latitude: 18.5, longitude: 73.8 })).json()).toMatchObject({ latitude: 18.5, longitude: 73.8 });
+  });
+
   it('keeps addresses private to their owner', async () => {
     const other = await signIn(t, 'retailer');
     expect((await http.patch(`/v1/me/addresses/${addressId}`, other.token, { city: 'X' })).statusCode).toBe(404);
@@ -169,45 +157,74 @@ describe('wishlist', () => {
   });
 });
 
-describe('cart', () => {
-  it('prices lines with bulk slabs as one Partpoint order, without supplier names', async () => {
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 });
-    const cart = (await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 })).json();
+describe('shops and cart', () => {
+  it('lists shops with something to sell, nearest first, and searches shops and products', async () => {
+    await signIn(t, 'wholesaler', { name: 'Empty Shop' }); // nothing for sale: not listed
+    const names = async (q = '') => (await http.get(`/v1/shops${q}`, retailer.token)).json().items.map((s: { name: string }) => s.name);
+    expect(await names()).toEqual(['Karol Bagh Parts', 'Lamington Mobile Hub']); // no locations yet: by name
+    expect(await names('?q=lamington')).toEqual(['Lamington Mobile Hub']);
+    expect(await names('?q=redmi')).toEqual(['Karol Bagh Parts']); // sells it
 
-    expect(cart.groups).toBeUndefined();
-    const line = cart.lines.find((l: { variantId: string }) => l.variantId === display);
-    expect(line).toMatchObject({ qty: 10, unitPricePaise: 35_000, lineTotalPaise: 350_000, stockQty: 123, issue: null });
-    expect(cart).toMatchObject({ subtotalPaise: 530_000, totalPaise: 530_000, canCheckout: true, itemCount: 2 });
-    expect(JSON.stringify(cart)).not.toMatch(/Lamington|Karol/);
+    // Shop and retailer both confirm where they are: the near one comes first.
+    await http.patch(`/v1/me/addresses/${addressId}`, retailer.token, { latitude: 19.9975, longitude: 73.7898 }); // Nashik
+    expect((await http.put('/v1/me/shop-location', w1.token, { latitude: 20.0, longitude: 73.79 })).json().profile).toMatchObject({ latitude: 20.0 });
+    await http.put('/v1/me/shop-location', w2.token, { latitude: 18.5204, longitude: 73.8567 }); // Pune
+    const shops = (await http.get('/v1/shops', retailer.token)).json().items;
+    expect(shops.map((s: { name: string }) => s.name)).toEqual(['Lamington Mobile Hub', 'Karol Bagh Parts']);
+    expect(shops[0]).toMatchObject({ id: w1.id, productCount: 1, distanceKm: 0.3, paired: false });
+    expect(shops[1].distanceKm).toBeGreaterThan(150);
+
+    expect((await http.put('/v1/me/shop-location', w1.token, { latitude: 95, longitude: 0 })).statusCode).toBe(400);
+    expect((await http.put('/v1/me/shop-location', retailer.token, { latitude: 1, longitude: 1 })).statusCode).toBe(403);
+    expect((await http.get('/v1/shops', w1.token)).statusCode).toBe(403); // shops do not see each other
   });
 
-  it('enforces minimum quantity and the stock all suppliers have together', async () => {
+  it('shows one shop’s products, and closes the shop of a blocked wholesaler', async () => {
+    const inShop = async () => (await http.get(`/v1/products?shopId=${w1.id}`, retailer.token)).json().items;
+    expect((await inShop()).map((p: { name: string }) => p.name)).toEqual(['Display for Galaxy A15']);
+    expect((await inShop())[0].shop).toEqual({ id: w1.id, name: 'Lamington Mobile Hub', city: 'Nashik' });
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 2 });
+
+    await http.post(`/v1/admin/users/${w1.id}/block`, admin, { reason: 'KYC expired' });
+    expect(await inShop()).toEqual([]);
+    expect((await http.get(`/v1/shops/${w1.id}`, retailer.token)).statusCode).toBe(404);
+    expect((await http.get('/v1/cart', retailer.token)).json().lines[0].issue).toBe('UNAVAILABLE');
+    expect((await place()).json().code).toBe('CART_NEEDS_ATTENTION');
+  });
+
+  it('groups the cart by shop, and applies the smallest order to each shop', async () => {
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 }); // 380: below 500
+    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 }); // 1,800
+    const cart = (await http.get('/v1/cart', retailer.token)).json();
+    expect(cart.shops).toMatchObject([
+      { id: w1.id, name: 'Lamington Mobile Hub', subtotalPaise: 38_000, belowMinOrder: true, canCheckout: false },
+      { id: w2.id, name: 'Karol Bagh Parts', subtotalPaise: 180_000, belowMinOrder: false, canCheckout: true },
+    ]);
+    expect(cart).toMatchObject({ subtotalPaise: 218_000, canCheckout: false, itemCount: 2 });
+    const one = (await http.get(`/v1/cart?shopId=${w2.id}`, retailer.token)).json();
+    expect(one).toMatchObject({ subtotalPaise: 180_000, canCheckout: true, itemCount: 1 });
+
+    expect((await place()).json().code).toBe('CHOOSE_SHOP');
+    expect((await place(retailer.token, { shopId: w1.id })).statusCode).toBe(409);
+    expect((await place(retailer.token, { shopId: w2.id })).statusCode).toBe(201);
+    // Only that shop's items left the cart.
+    expect((await http.get('/v1/cart', retailer.token)).json().lines.map((l: { variantId: string }) => l.variantId)).toEqual([display]);
+  });
+
+  it('prices lines with bulk slabs, and enforces the minimum quantity and stock', async () => {
+    const cart = (await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 })).json();
+    expect(cart.lines[0]).toMatchObject({ qty: 10, unitPricePaise: 35_000, lineTotalPaise: 350_000, stockQty: 120, issue: null });
     expect((await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 1 })).json().code).toBe('BELOW_MIN_QTY');
     expect((await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 6 })).json().code).toBe('OUT_OF_STOCK');
-    expect((await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 123 })).statusCode).toBe(200);
-    expect((await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 124 })).json().code).toBe('OUT_OF_STOCK');
-  });
-
-  it('stops counting stock of a switched-off offer or a blocked wholesaler', async () => {
-    await http.put(`/v1/wholesaler/catalog/variants/${battery}/offer`, w2.token, {
-      supplyPricePaise: 80_000,
-      stockQty: 5,
-      isActive: false,
-    });
-    expect((await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 })).json().code).toBe('OUT_OF_STOCK');
-    await http.post(`/v1/admin/users/${w1.id}/block`, admin, { reason: 'KYC expired' });
-    expect((await http.get(`/v1/products?q=galaxy`, retailer.token)).json().items[0].totalStock).toBe(3);
   });
 
   it('flags lines that became unavailable and blocks checkout', async () => {
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 });
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 2 });
     await t.db.update(productVariants).set({ isActive: false }).where(eq(productVariants.id, display));
     const cart = (await http.get('/v1/cart', retailer.token)).json();
     expect(cart.lines[0].issue).toBe('UNAVAILABLE');
     expect(cart.canCheckout).toBe(false);
-    const res = await place();
-    expect(res.statusCode).toBe(409);
-    expect(res.json().code).toBe('CART_NEEDS_ATTENTION');
+    expect((await place()).json().code).toBe('CART_NEEDS_ATTENTION');
   });
 
   it('is only for retailers', async () => {
@@ -216,158 +233,60 @@ describe('cart', () => {
 });
 
 describe('placing orders', () => {
-  it('creates one order for the admin, takes no stock yet and empties the cart', async () => {
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 });
-    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 });
-
-    const res = await place();
-    expect(res.statusCode).toBe(201);
-    const placed = res.json();
-    expect(placed.orders).toHaveLength(1);
-    expect(placed.orders[0]).toMatchObject({ totalPaise: 530_000, orderNumber: expect.stringMatching(/^SC-\d{8}-\d{6}$/) });
-    expect(await stockOf(w1.id, display)).toBe(120);
+  it('goes straight to the shop: it is told, sees the retailer, and its stock is taken', async () => {
+    await http.put('/v1/me/push-token', w1.token, { token: 'wholesaler-device-token-0001' });
+    const id = await orderOf(display, 10);
+    await t.pushes();
+    expect(t.push.titlesFor('wholesaler-device-token-0001')).toEqual(['New order']);
+    expect(await stockOf(display)).toBe(110);
     expect((await http.get('/v1/cart', retailer.token)).json().itemCount).toBe(0);
 
-    const detail = (await http.get(`/v1/orders/${placed.orders[0].id}`, retailer.token)).json();
-    expect(detail).toMatchObject({ status: 'placed', wholesaler: null, commissionPaise: null, address: { line1: 'Shop 4, Gandhi Market' } });
-    expect(detail.timeline).toEqual([{ status: 'placed', note: null, at: expect.any(String) }]);
-
-    // It waits in the admin's queue; no wholesaler can see it yet.
-    expect((await http.get('/v1/admin/orders?status=placed', admin)).json().items).toHaveLength(1);
-    expect((await http.get('/v1/wholesaler/orders', w1.token)).json().items).toEqual([]);
+    const mine = (await http.get(`/v1/orders/${id}`, retailer.token)).json();
+    expect(mine).toMatchObject({
+      orderNumber: expect.stringMatching(/^RZ-\d{8}-\d{6}$/),
+      status: 'placed',
+      totalPaise: 350_000,
+      wholesaler: { id: w1.id, businessName: 'Lamington Mobile Hub' },
+      commissionPaise: null, // between the shop and the platform
+      riderPayPaise: null,
+      collectPaise: null,
+      pickup: { addressLine: '1 Market Road' }, // the shop's contact, to settle directly
+    });
+    const theirs = (await http.get(`/v1/wholesaler/orders/${id}`, w1.token)).json();
+    expect(theirs).toMatchObject({ totalPaise: 350_000, commissionPaise: 17_500, address: { line1: 'Shop 4, Gandhi Market', contactPhone: '+919876543210' } });
+    expect((await http.get('/v1/admin/orders?status=placed', admin)).json().items).toMatchObject([{ id, wholesaler: { id: w1.id }, attention: null }]);
   });
 
-  it('returns the same order for a retried request', async () => {
+  it('returns the same order for a retried request, taking stock once', async () => {
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 3 });
     const body = { addressId, idempotencyKey: 'retry-key-0001' };
     const [a, b] = await Promise.all([http.post('/v1/orders', retailer.token, body), http.post('/v1/orders', retailer.token, body)]);
     const ok = [a, b].filter((r) => r.statusCode === 201);
     expect(ok.length).toBeGreaterThanOrEqual(1);
-    const again = await http.post('/v1/orders', retailer.token, body);
-    expect(again.json().checkoutId).toBe(ok[0]?.json().checkoutId);
+    expect((await http.post('/v1/orders', retailer.token, body)).json().checkoutId).toBe(ok[0]?.json().checkoutId);
     expect((await http.get('/v1/orders', retailer.token)).json().items).toHaveLength(1);
+    expect(await stockOf(display)).toBe(117);
+  });
+
+  it('never sells the same pieces twice when two retailers order at once', async () => {
+    const other = await signIn(t, 'retailer');
+    const theirAddress = (
+      await http.post('/v1/me/addresses', other.token, {
+        contactName: 'Asha', contactPhone: '9876500000', line1: 'Shop 9', city: 'Nashik', state: 'Maharashtra', pincode: '422001',
+      })
+    ).json().id;
+    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 3 });
+    await http.put(`/v1/cart/items/${battery}`, other.token, { qty: 3 });
+    const results = await Promise.all([place(), place(other.token, { addressId: theirAddress })]);
+    expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    expect(await stockOf(battery)).toBe(2);
   });
 
   it('rejects an empty cart and someone else’s address', async () => {
     expect((await place()).json().code).toBe('CART_EMPTY');
     const other = await signIn(t, 'retailer');
-    await http.put(`/v1/cart/items/${display}`, other.token, { qty: 1 });
+    await http.put(`/v1/cart/items/${display}`, other.token, { qty: 2 });
     expect((await http.post('/v1/orders', other.token, { addressId, idempotencyKey: 'steal-address' })).statusCode).toBe(404);
-  });
-});
-
-describe('the admin choosing wholesalers', () => {
-  it('lists who can supply each item and suggests one who has everything', async () => {
-    const id = await orderOf([
-      [display, 2],
-      [battery, 2],
-    ]);
-    const options = (await http.get(`/v1/admin/orders/${id}/suppliers`, admin)).json();
-    expect(options.deliveryArea).toEqual({ city: 'Nashik', state: 'Maharashtra', pincode: '422001' });
-    const [first, second] = options.wholesalers;
-    expect(first).toMatchObject({ id: w2.id, coversAll: true, supplyTotalPaise: 2 * 33_000 + 2 * 80_000 });
-    expect(second).toMatchObject({ id: w1.id, coversAll: false, sameCity: true, supplyTotalPaise: 2 * 34_000 });
-    expect(options.suggestedWholesalerId).toBe(w2.id);
-    expect(options.items.find((i: { productName: string }) => i.productName.startsWith('Display')).offers).toHaveLength(2);
-  });
-
-  it('prefers a wholesaler in the delivery city when the price is close', async () => {
-    await supply(http, w1.token, display, 33_500, 120); // 1.5% dearer than w2, but in Nashik
-    const id = await orderOf([[display, 2]]);
-    expect((await http.get(`/v1/admin/orders/${id}/suppliers`, admin)).json().suggestedWholesalerId).toBe(w1.id);
-  });
-
-  it('forwards a whole order: stock is taken and supply prices are frozen', async () => {
-    const id = await orderOf([[display, 10]]);
-    const fwd = await forward(http, admin, id, w1.id);
-    expect(fwd).toMatchObject({
-      status: 'forwarded',
-      wholesaler: { id: w1.id, businessName: 'Lamington Mobile Hub' },
-      supplyTotalPaise: 340_000,
-      commissionPaise: 350_000 - 340_000,
-    });
-    expect(await stockOf(w1.id, display)).toBe(110);
-
-    // Supply prices stay as they were at forwarding, whatever the wholesaler changes later.
-    await supply(http, w1.token, display, 36_000, 110);
-    expect((await http.get(`/v1/wholesaler/orders/${id}`, w1.token)).json()).toMatchObject({
-      supplyTotalPaise: 340_000,
-      commissionPaise: null,
-      address: { city: 'Nashik', state: 'Maharashtra', pincode: '422001' },
-    });
-    // The retailer still buys from Partpoint.
-    const forRetailer = (await http.get(`/v1/orders/${id}`, retailer.token)).json();
-    expect(forRetailer).toMatchObject({ status: 'forwarded', wholesaler: null, supplyTotalPaise: null });
-    expect(forRetailer.items[0].supplyUnitPricePaise).toBeNull();
-    expect(forRetailer.timeline.map((e: { status: string }) => e.status)).toEqual(['placed']);
-
-    expect((await http.post(`/v1/admin/orders/${id}/forward`, admin, { wholesalerId: w2.id })).statusCode).toBe(409);
-  });
-
-  it('splits an order across wholesalers into parts that add up to the original', async () => {
-    await t.db.insert(coupons).values({ code: 'SAVE', discountType: 'flat', discountValue: 10_001, minOrderPaise: 0, perUserLimit: 5 });
-    await http.patch('/v1/admin/settings', admin, { deliveryFeePaise: 4_000 });
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 }); // ₹3,500
-    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 }); // ₹1,800
-    const placed = (await place(retailer.token, { couponCode: 'SAVE' })).json();
-    const id = placed.orders[0].id;
-    const items = (await http.get(`/v1/admin/orders/${id}`, admin)).json().items;
-    const itemOf = (name: string) => items.find((i: { productName: string }) => i.productName.startsWith(name)).id;
-
-    const res = await http.post(`/v1/admin/orders/${id}/forward`, admin, {
-      assignments: [
-        { itemId: itemOf('Display'), wholesalerId: w1.id },
-        { itemId: itemOf('Battery'), wholesalerId: w2.id },
-      ],
-    });
-    expect(res.statusCode).toBe(200);
-    const first = res.json();
-    expect(first.siblings).toHaveLength(1);
-    const part2 = (await http.get(`/v1/admin/orders/${first.siblings[0].id}`, admin)).json();
-    expect(part2.orderNumber).toBe(`${first.orderNumber}-2`);
-    expect(first.items.map((i: { productName: string }) => i.productName)).toEqual(['Display for Galaxy A15']);
-    expect(part2).toMatchObject({ status: 'forwarded', wholesaler: { id: w2.id }, deliveryFeePaise: 0, itemCount: 1 });
-    expect(first.deliveryFeePaise).toBe(4_000);
-    expect(first.totalPaise + part2.totalPaise).toBe(placed.totalPaise);
-    expect(first.discountPaise + part2.discountPaise).toBe(10_001);
-    expect(part2.commissionPaise).toBe(180_000 - part2.discountPaise - 160_000);
-
-    // Each wholesaler sees only its own part; the retailer sees both, without names.
-    expect((await http.get('/v1/wholesaler/orders', w1.token)).json().items.map((o: { id: string }) => o.id)).toEqual([id]);
-    expect((await http.get('/v1/wholesaler/orders', w2.token)).json().items.map((o: { id: string }) => o.id)).toEqual([part2.id]);
-    const mine = (await http.get('/v1/orders', retailer.token)).json().items;
-    expect(mine).toHaveLength(2);
-    expect(mine.every((o: { wholesaler: unknown }) => o.wholesaler === null)).toBe(true);
-  });
-
-  it('refuses a wholesaler without enough stock, and every item needs a wholesaler', async () => {
-    const id = await orderOf([
-      [display, 5],
-      [battery, 2],
-    ]);
-    const short = await http.post(`/v1/admin/orders/${id}/forward`, admin, { wholesalerId: w2.id });
-    expect(short.statusCode).toBe(409);
-    expect(short.json().code).toBe('SUPPLIER_OUT_OF_STOCK');
-    expect(short.json().error).toMatch(/has 3 of Display for Galaxy A15/);
-    expect(await stockOf(w2.id, battery)).toBe(5); // nothing taken
-
-    expect((await http.post(`/v1/admin/orders/${id}/forward`, admin, { wholesalerId: w1.id })).json().code).toBe('SUPPLIER_OUT_OF_STOCK');
-    expect((await http.post(`/v1/admin/orders/${id}/forward`, admin, {})).statusCode).toBe(400);
-    expect((await http.post(`/v1/admin/orders/${id}/forward`, admin, { wholesalerId: retailer.id })).json().code).toBe(
-      'INVALID_WHOLESALER',
-    );
-    expect((await http.post(`/v1/admin/orders/${id}/forward`, w1.token, { wholesalerId: w1.id })).statusCode).toBe(403);
-  });
-
-  it('never takes more than a wholesaler has when two orders race for the last units', async () => {
-    const a = await orderOf([[battery, 3]]);
-    const b = await orderOf([[battery, 3]]);
-    const results = await Promise.all([
-      http.post(`/v1/admin/orders/${a}/forward`, admin, { wholesalerId: w2.id }),
-      http.post(`/v1/admin/orders/${b}/forward`, admin, { wholesalerId: w2.id }),
-    ]);
-    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
-    expect(await stockOf(w2.id, battery)).toBe(2);
   });
 });
 
@@ -383,146 +302,191 @@ describe('coupons and settings', () => {
     });
   });
 
-  it('previews and applies a coupon once per retailer', async () => {
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 }); // 3,500.00
-    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 }); // 1,800.00
+  it('applies a coupon once per retailer, at the platform’s cost', async () => {
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 20 }); // 7,000
     const preview = (await http.get('/v1/cart?couponCode=welcome10', retailer.token)).json();
-    expect(preview.coupon).toEqual({ code: 'WELCOME10', discountPaise: 50_000 }); // 10% capped at ₹500
-    expect(preview.totalPaise).toBe(480_000);
-
+    expect(preview.coupon).toEqual({ code: 'WELCOME10', discountPaise: 50_000 }); // 10% capped at 500
     const placed = (await place(retailer.token, { couponCode: 'welcome10' })).json();
-    expect(placed).toMatchObject({ discountPaise: 50_000, totalPaise: 480_000 });
+    expect(placed).toMatchObject({ discountPaise: 50_000, totalPaise: 650_000 });
+    // 5% of 7,000 less the 500 coupon: we owe the shop 150 on this order.
+    expect((await http.get(`/v1/admin/orders/${placed.orders[0].id}`, admin)).json().commissionPaise).toBe(35_000 - 50_000);
 
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 10 });
-    const second = await place(retailer.token, { couponCode: 'WELCOME10' });
-    expect(second.statusCode).toBe(400);
-    expect(second.json()).toMatchObject({ code: 'COUPON_INVALID', error: 'You have already used this coupon' });
+    expect((await place(retailer.token, { couponCode: 'WELCOME10' })).json()).toMatchObject({
+      code: 'COUPON_INVALID',
+      error: 'You have already used this coupon',
+    });
   });
 
   it('explains why a coupon does not apply', async () => {
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 });
-    const cart = (await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json();
-    expect(cart.coupon).toBeNull();
-    expect(cart.couponError).toMatch(/Add items worth ₹620 more/);
+    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json().couponError).toMatch(/Add 620 units more/);
+    await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 });
+    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json()).toMatchObject({ coupon: null, couponError: expect.stringMatching(/one shop/) });
   });
 
-  it('applies the admin delivery fee once per order and the minimum order value', async () => {
-    const s = await http.patch('/v1/admin/settings', admin, { deliveryFeePaise: 4_000, minOrderPaise: 50_000 });
-    expect(s.json()).toMatchObject({ deliveryFeePaise: 4_000, minOrderPaise: 50_000 });
-
-    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 }); // ₹380 < ₹500 minimum
-    let cart = (await http.get('/v1/cart', retailer.token)).json();
-    expect(cart.belowMinOrder).toBe(true);
-    expect(cart.canCheckout).toBe(false);
-
+  it('adds the delivery fee to each shop’s order', async () => {
+    await http.patch('/v1/admin/settings', admin, { deliveryFeePaise: 4_000 });
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 2 });
     await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 });
-    cart = (await http.get('/v1/cart', retailer.token)).json();
-    expect(cart).toMatchObject({ deliveryFeePaise: 4_000, totalPaise: 76_000 + 180_000 + 4_000, canCheckout: true });
-
+    expect((await http.get('/v1/cart', retailer.token)).json()).toMatchObject({ deliveryFeePaise: 8_000, totalPaise: 76_000 + 180_000 + 8_000 });
+    expect((await place(retailer.token, { shopId: w1.id })).json()).toMatchObject({ deliveryFeePaise: 4_000, totalPaise: 80_000 });
     expect((await http.patch('/v1/admin/settings', admin, { deliveryFeePaise: -1 })).statusCode).toBe(400);
     expect((await http.patch('/v1/admin/settings', retailer.token, { deliveryFeePaise: 0 })).statusCode).toBe(403);
   });
 });
 
 describe('order lifecycle and access', () => {
-  it('lets the wholesaler accept and pack a forwarded order, in order', async () => {
-    const id = await orderOf([[display, 2]]);
-    expect((await http.post(`/v1/wholesaler/orders/${id}/accept`, w1.token)).statusCode).toBe(404); // not theirs yet
-    await forward(http, admin, id, w1.id);
+  it('lets the shop accept and then pack, in that order', async () => {
+    const id = await orderOf(display, 2);
     expect((await http.post(`/v1/wholesaler/orders/${id}/pack`, w1.token)).statusCode).toBe(409);
     expect((await http.post(`/v1/wholesaler/orders/${id}/accept`, w1.token)).json().status).toBe('accepted');
     const packed = (await http.post(`/v1/wholesaler/orders/${id}/pack`, w1.token)).json();
-    expect(packed.timeline.map((e: { status: string }) => e.status)).toEqual(['forwarded', 'accepted', 'packed']);
-    const forRetailer = (await http.get(`/v1/orders/${id}`, retailer.token)).json();
-    expect(forRetailer.timeline.map((e: { status: string }) => e.status)).toEqual(['placed', 'accepted', 'packed']);
-    // Too late for the retailer to cancel.
+    expect(packed.packedAt).toEqual(expect.any(String));
+    for (const [url, token] of [[`/v1/wholesaler/orders/${id}`, w1.token], [`/v1/orders/${id}`, retailer.token]] as const) {
+      const { timeline } = (await http.get(url, token)).json();
+      expect(timeline.map((e: { status: string }) => e.status)).toEqual(['placed', 'accepted', 'packed']);
+    }
+    // Too late for either side to back out by themselves.
     expect((await http.post(`/v1/orders/${id}/cancel`, retailer.token)).statusCode).toBe(409);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/reject`, w1.token, { reason: 'Late' })).statusCode).toBe(409);
   });
 
-  it('lets a wholesaler hand an order back to the admin, who forwards it to someone else', async () => {
-    const id = await orderOf([[display, 3]]);
-    await forward(http, admin, id, w1.id);
-    await http.post(`/v1/wholesaler/orders/${id}/accept`, w1.token);
-    expect(await stockOf(w1.id, display)).toBe(117);
-
+  it('lets the shop reject with a reason: stock returns and the retailer is told', async () => {
+    await http.put('/v1/me/push-token', retailer.token, { token: 'retailer-device-token-000001' });
+    const id = await orderOf(display, 3);
+    await http.post(`/v1/wholesaler/orders/${id}/accept`, w1.token); // can still turn out to be damaged
     expect((await http.post(`/v1/wholesaler/orders/${id}/reject`, w1.token, {})).statusCode).toBe(400); // reason required
-    expect((await http.post(`/v1/wholesaler/orders/${id}/reject`, w1.token, { reason: 'Damaged in godown' })).statusCode).toBe(200);
-    expect(await stockOf(w1.id, display)).toBe(120);
-    expect((await http.get(`/v1/wholesaler/orders/${id}`, w1.token)).statusCode).toBe(404);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/reject`, w2.token, { reason: 'x' })).statusCode).toBe(404);
+    const res = await http.post(`/v1/wholesaler/orders/${id}/reject`, w1.token, { reason: 'Damaged in godown' });
+    expect(res.json()).toMatchObject({ status: 'cancelled', cancelledBy: 'wholesaler' });
+    expect(await stockOf(display)).toBe(120);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/reject`, w1.token, { reason: 'again' })).statusCode).toBe(409);
+    expect(await stockOf(display)).toBe(120); // returned once
 
-    const back = (await http.get(`/v1/admin/orders/${id}`, admin)).json();
-    expect(back).toMatchObject({ status: 'placed', wholesaler: null, commissionPaise: null });
-    expect(back.timeline.at(-1)).toMatchObject({ status: 'placed', note: 'Returned by wholesaler: Damaged in godown' });
-
-    const again = await forward(http, admin, id, w2.id);
-    expect(again).toMatchObject({ status: 'forwarded', supplyTotalPaise: 3 * 33_000 });
-    // The retailer never saw any of this.
-    const forRetailer = (await http.get(`/v1/orders/${id}`, retailer.token)).json();
-    expect(forRetailer.timeline.map((e: { status: string }) => e.status)).toEqual(['placed']);
-    expect(JSON.stringify(forRetailer)).not.toMatch(/godown|Karol|Lamington/);
+    expect((await http.get(`/v1/orders/${id}`, retailer.token)).json()).toMatchObject({ cancelledBy: 'wholesaler', cancelReason: 'Damaged in godown' });
+    await t.pushes();
+    expect(t.push.titlesFor('retailer-device-token-000001')).toEqual(['Order accepted', 'Order not accepted']);
+    const [log] = await t.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'order.reject'), eq(auditLogs.entityId, id)));
+    expect(log).toMatchObject({ actorId: w1.id, data: { from: 'accepted', note: 'Damaged in godown' } });
   });
 
-  it('returns stock to the wholesaler when a forwarded order is cancelled', async () => {
-    const a = await orderOf([[display, 4]]);
-    expect((await http.post(`/v1/orders/${a}/cancel`, retailer.token)).json()).toMatchObject({
-      status: 'cancelled',
-      cancelReason: 'Cancelled by retailer',
-    });
-    const b = await orderOf([[display, 4]]);
-    await forward(http, admin, b, w1.id);
-    expect(await stockOf(w1.id, display)).toBe(116);
-    await http.post(`/v1/orders/${b}/cancel`, retailer.token);
-    expect(await stockOf(w1.id, display)).toBe(120);
+  it('returns stock when the retailer cancels before the shop accepts', async () => {
+    const id = await orderOf(display, 4);
+    expect(await stockOf(display)).toBe(116);
+    expect((await http.post(`/v1/orders/${id}/cancel`, retailer.token)).json()).toMatchObject({ status: 'cancelled', cancelledBy: 'retailer' });
+    expect(await stockOf(display)).toBe(120);
   });
 
-  it('shows each party only its own orders', async () => {
-    const id = await orderOf([[display, 2]]);
-    await forward(http, admin, id, w1.id);
-    const otherRetailer = await signIn(t, 'retailer');
-
-    expect((await http.get(`/v1/orders/${id}`, otherRetailer.token)).statusCode).toBe(404);
+  it('shows each party only its own orders, and searches them', async () => {
+    const id = await orderOf(display, 2);
+    const stranger = await signIn(t, 'retailer');
+    expect((await http.get(`/v1/orders/${id}`, stranger.token)).statusCode).toBe(404);
     expect((await http.get(`/v1/wholesaler/orders/${id}`, w2.token)).statusCode).toBe(404);
     expect((await http.post(`/v1/wholesaler/orders/${id}/accept`, w2.token)).statusCode).toBe(404);
-    expect((await http.get('/v1/wholesaler/orders', w2.token)).json().items).toEqual([]);
-    expect((await http.get(`/v1/wholesaler/orders/${id}`, w1.token)).json().retailer.shopName).toMatch(/^Shop/);
+    const found = async (url: string, token: string) => (await http.get(url, token)).json().items.length;
+    expect(await found('/v1/wholesaler/orders?q=galaxy', w1.token)).toBe(1);
+    expect(await found('/v1/wholesaler/orders?q=galaxy', w2.token)).toBe(0);
+    expect(await found('/v1/orders?q=lamington', retailer.token)).toBe(1);
+    expect(await found('/v1/orders?q=nothing', retailer.token)).toBe(0);
+    expect(await found(`/v1/admin/orders?wholesalerId=${w1.id}`, admin)).toBe(1);
+    expect(await found('/v1/admin/orders?scope=open', admin)).toBe(1);
   });
 
-  it('lets the admin see everything and cancel with an audit record', async () => {
-    const id = await orderOf([[display, 2]]);
-    await forward(http, admin, id, w1.id);
-    expect((await http.get(`/v1/admin/orders?wholesalerId=${w1.id}`, admin)).json().items).toHaveLength(1);
-    expect((await http.get(`/v1/admin/orders?wholesalerId=${w2.id}`, admin)).json().items).toHaveLength(0);
-
+  it('lets the admin cancel with an audit record', async () => {
+    const id = await orderOf(display, 2);
     const res = await http.post(`/v1/admin/orders/${id}/cancel`, admin, { reason: 'Duplicate order' });
-    expect(res.json()).toMatchObject({ status: 'cancelled', cancelReason: 'Duplicate order' });
+    expect(res.json()).toMatchObject({ status: 'cancelled', cancelledBy: 'admin', cancelReason: 'Duplicate order' });
     const [log] = await t.db.select().from(auditLogs).where(eq(auditLogs.action, 'order.cancelByAdmin'));
     expect(log?.entityId).toBe(id);
-    expect(await stockOf(w1.id, display)).toBe(120);
+    expect(await stockOf(display)).toBe(120);
+  });
+
+  it('tells the admin about an order the shop does not answer', async () => {
+    const id = await orderOf(display, 2);
+    expect((await http.get('/v1/admin/attention', admin)).json().orders).toEqual([]);
+    await t.db.update(orders).set({ createdAt: new Date(Date.now() - 16 * 60_000) }).where(eq(orders.id, id));
+    expect((await http.get('/v1/admin/attention', admin)).json().orders).toMatchObject([
+      { id, kind: 'shop_waiting', wholesaler: 'Lamington Mobile Hub' },
+    ]);
+    expect((await http.get('/v1/admin/attention', w1.token)).statusCode).toBe(403);
+  });
+});
+
+describe('settling', () => {
+  const pair = (extra: object = {}) =>
+    http.post('/v1/admin/pay-later/accounts', admin, { retailerId: retailer.id, wholesalerId: w1.id, ...extra });
+
+  it('offers settling on delivery only to a paired retailer', async () => {
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 2 });
+    expect((await place(retailer.token, { paymentMethod: 'on_delivery' })).json().code).toBe('ON_DELIVERY_UNAVAILABLE');
+    expect((await pair()).json()).toMatchObject({ onDelivery: true, creditLimitPaise: 0 });
+    expect((await http.get('/v1/cart', retailer.token)).json().shops[0].onDelivery).toBe(true);
+    expect((await http.get('/v1/shops', retailer.token)).json().items.find((s: { id: string }) => s.id === w1.id).paired).toBe(true);
+    // Paired for delivery only: no settling later.
+    expect((await place(retailer.token, { paymentMethod: 'pay_later', payLaterDays: 15 })).json().code).toBe('PAY_LATER_UNAVAILABLE');
+    expect((await place(retailer.token, { paymentMethod: 'on_delivery' })).statusCode).toBe(201);
+  });
+
+  it('follows the amount from the retailer to the rider to the shop', async () => {
+    await pair();
+    const rider = await signIn(t, 'delivery', { name: 'Raju' });
+    await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 2 });
+    const id = (await place(retailer.token, { paymentMethod: 'on_delivery' })).json().orders[0].id;
+    await pack(http, w1.token, id);
+    expect((await http.get('/v1/delivery/jobs', rider.token)).json().items[0].collectPaise).toBe(76_000);
+    await http.post(`/v1/delivery/jobs/${id}/take`, rider.token);
+    await http.post(`/v1/delivery/orders/${id}/pickup`, rider.token);
+    const otp = (await http.get(`/v1/orders/${id}`, retailer.token)).json().deliveryOtp;
+
+    // The rider must have it before the order can be closed.
+    const early = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp });
+    expect(early.json()).toMatchObject({ code: 'COLLECT_FIRST', error: 'Collect 760 units from the retailer, then confirm it' });
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).json().code).toBe('NOT_COLLECTED');
+    expect((await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp, collected: true })).json().status).toBe('delivered');
+
+    expect((await http.get('/v1/delivery/collections', rider.token)).json()).toMatchObject({
+      totalPaise: 76_000,
+      items: [{ orderId: id, amountPaise: 76_000, shop: { name: 'Lamington Mobile Hub' } }],
+    });
+    expect((await http.get('/v1/admin/finance/collections', admin)).json().items).toMatchObject([
+      { partnerId: rider.id, name: 'Raju', amountPaise: 76_000, orders: 1, shop: { id: w1.id } },
+    ]);
+    expect((await http.get('/v1/wholesaler/finance', w1.token)).json().toReceive).toMatchObject([{ orderId: id, rider: 'Raju', amountPaise: 76_000 }]);
+    expect((await http.post('/v1/me/delete-account', rider.token, { confirm: true })).json().code).toBe('HAS_BALANCE');
+
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w2.token)).statusCode).toBe(404);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).json().settledAt).toEqual(expect.any(String));
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).statusCode).toBe(200); // a second tap is harmless
+    expect((await http.get('/v1/delivery/collections', rider.token)).json()).toEqual({ totalPaise: 0, items: [] });
+    expect((await http.get('/v1/admin/finance/collections', admin)).json().items).toEqual([]);
+  });
+
+  it('lets the shop confirm an order settled directly', async () => {
+    const id = await orderOf(display, 2);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).statusCode).toBe(409); // not accepted yet
+    await http.post(`/v1/wholesaler/orders/${id}/accept`, w1.token);
+    expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).statusCode).toBe(200);
+    expect((await http.get(`/v1/orders/${id}`, retailer.token)).json().settledAt).toEqual(expect.any(String));
   });
 });
 
 describe('minimum order', () => {
-  it('is ₹500 of goods by default, and cannot be set lower', async () => {
-    const t = await createTestApp();
-    await resetDb(t.db);
-    const http = api(t);
-    const admin = (await signIn(t, 'admin')).token;
+  it('is 500 units of goods by default, and cannot be set lower', async () => {
     expect((await http.get('/v1/admin/settings', admin)).json().minOrderPaise).toBe(50_000);
-    const lower = await http.patch('/v1/admin/settings', admin, { minOrderPaise: 49_999 });
-    expect(lower.statusCode).toBe(400);
+    expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 49_999 })).statusCode).toBe(400);
     expect((await http.patch('/v1/admin/settings', admin, { minOrderPaise: 80_000 })).json().minOrderPaise).toBe(80_000);
   });
 
-  it('raises an old saved minimum below ₹500 without losing the other settings', async () => {
-    const t = await createTestApp();
-    await resetDb(t.db);
-    const http = api(t);
-    const admin = (await signIn(t, 'admin')).token;
+  it('raises an old saved minimum without losing the other settings', async () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
     // As saved by an older version, which allowed any value.
     await t.db.insert(settings).values({ key: 'minOrderPaise', value: 0 }).onConflictDoUpdate({ target: settings.key, set: { value: 0 } });
     const fresh = await createTestApp();
-    expect((await api(fresh).get('/v1/admin/settings', admin)).json()).toMatchObject({ minOrderPaise: 50_000, deliveryEarningPaise: 3_000 });
+    try {
+      expect((await api(fresh).get('/v1/admin/settings', admin)).json()).toMatchObject({ minOrderPaise: 50_000, deliveryEarningPaise: 3_000 });
+    } finally {
+      await fresh.close();
+    }
   });
 });

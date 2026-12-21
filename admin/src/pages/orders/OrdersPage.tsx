@@ -1,62 +1,107 @@
-import { Alert, Badge, Button, Group, Loader, Select, Stack, Table, Tabs, Title, Text } from '@mantine/core';
+import { Alert, Badge, Button, Group, Loader, Select, Stack, Table, Tabs, Title, Text, TextInput } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api/client';
-import type { OrderStatus, OrderSummary, Page, PublicUser } from '../../api/types';
-import { count, dateTime, rupees } from '../../lib/format';
+import type { AttentionList, OrderStatus, OrderSummary, Page, UserListItem } from '../../api/types';
+import { count, dateTime, units } from '../../lib/format';
 import { OrderDrawer } from './OrderDrawer';
 import { OrderStatusBadge } from './OrderStatusBadge';
+import { useAttention } from '../../lib/attention';
+import { ATTENTION_LABEL, SETTLE_LABEL } from './orderStatus';
 import { rowLink } from '../../lib/rowLink';
-import { IconReceipt } from '@tabler/icons-react';
+import { IconReceipt, IconSearch } from '@tabler/icons-react';
 import { EmptyState } from '../../components/EmptyState';
 
 /**
- * Tabs follow the operator's work: every new order needs a wholesaler first, then a rider once
- * it is packed.
+ * Orders go straight from the retailer to the shop and then to a rider. The admin follows them here
+ * and steps in only where one is stuck: the first tab.
  */
-const TABS: { value: string; label: string; query: { status?: OrderStatus; scope?: 'active' | 'history' } }[] = [
+const TABS: { value: string; label: string; query: { status?: OrderStatus; scope?: 'open' | 'active' | 'history' } }[] = [
+  { value: 'attention', label: 'Needs attention', query: {} },
   { value: 'all', label: 'All', query: {} },
-  { value: 'placed', label: 'Needs wholesaler', query: { status: 'placed' } },
-  { value: 'forwarded', label: 'With wholesaler', query: { status: 'forwarded' } },
-  { value: 'accepted', label: 'Accepted', query: { status: 'accepted' } },
-  { value: 'packed', label: 'Needs a rider', query: { status: 'packed' } },
-  { value: 'active', label: 'Out with riders', query: { scope: 'active' } },
+  { value: 'open', label: 'In progress', query: { scope: 'open' } },
+  { value: 'placed', label: 'New, with shop', query: { status: 'placed' } },
+  { value: 'accepted', label: 'Being packed', query: { status: 'accepted' } },
+  { value: 'packed', label: 'Finding a rider', query: { status: 'packed' } },
+  { value: 'active', label: 'With riders', query: { scope: 'active' } },
   { value: 'delivered', label: 'Delivered', query: { status: 'delivered' } },
   { value: 'cancelled', label: 'Cancelled', query: { status: 'cancelled' } },
 ];
+
+function StuckOrders({ rows, loading, onOpen }: { rows: AttentionList['orders']; loading: boolean; onOpen: (id: string) => void }) {
+  if (loading) return <Loader />;
+  if (rows.length === 0) {
+    return (
+      <EmptyState icon={IconReceipt} title="Nothing needs you">
+        Shops and riders are handling every order. An order shows here when a shop does not answer or no rider takes it.
+      </EmptyState>
+    );
+  }
+  return (
+    <Table highlightOnHover verticalSpacing="xs">
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th>Order</Table.Th>
+          <Table.Th>Problem</Table.Th>
+          <Table.Th>Retailer</Table.Th>
+          <Table.Th>Shop</Table.Th>
+          <Table.Th>Waiting since</Table.Th>
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {rows.map((o) => (
+          <Table.Tr key={o.id} {...rowLink(() => onOpen(o.id))}>
+            <Table.Td ff="monospace" fz="sm">
+              {o.orderNumber}
+            </Table.Td>
+            <Table.Td c="red" fw={600}>
+              {ATTENTION_LABEL[o.kind]}
+            </Table.Td>
+            <Table.Td>{o.retailer}</Table.Td>
+            <Table.Td>{o.wholesaler ?? '—'}</Table.Td>
+            <Table.Td>{dateTime(o.since)}</Table.Td>
+          </Table.Tr>
+        ))}
+      </Table.Tbody>
+    </Table>
+  );
+}
 
 export function OrdersPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') ?? 'all';
   const wholesalerId = params.get('wholesalerId') ?? '';
-  const [openId, setOpenId] = useState<string | null>(params.get('order'));
+  // Kept in the address, so an alert can open an order even when this page is already showing.
+  const openId = params.get('order');
+  const setOpenId = (id: string | null) => set('order', id);
   const query = TABS.find((t) => t.value === tab)?.query ?? {};
 
   const wholesalers = useQuery({
     queryKey: ['wholesalers', 'approved'],
-    queryFn: () => api.get<Page<PublicUser>>('/v1/admin/users', { role: 'wholesaler', limit: 100 }),
+    queryFn: () => api.get<Page<UserListItem>>('/v1/admin/users', { role: 'wholesaler', limit: 100 }),
   });
 
-  const waiting = useQuery({
-    queryKey: ['orders', 'waiting-count'],
-    queryFn: () => api.get<Page<OrderSummary>>('/v1/admin/orders', { status: 'placed', limit: 50 }),
-    refetchInterval: 30_000,
-  });
-  const waitingCount = waiting.data?.items.length ?? 0;
+  const [search, setSearch] = useState('');
+  const [q] = useDebouncedValue(search.trim(), 300);
+  const attention = useAttention();
+  const stuck = attention.data?.orders ?? [];
 
   const list = useInfiniteQuery({
-    queryKey: ['orders', tab, wholesalerId],
+    queryKey: ['orders', tab, wholesalerId, q],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       api.get<Page<OrderSummary>>('/v1/admin/orders', {
         ...query,
+        q: q.length >= 2 ? q : undefined,
         wholesalerId: wholesalerId || undefined,
         cursor: pageParam,
         limit: 50,
       }),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     refetchInterval: 30_000,
+    enabled: tab !== 'attention',
   });
   const orders = list.data?.pages.flatMap((p) => p.items) ?? [];
 
@@ -77,9 +122,9 @@ export function OrdersPage() {
               key={t.value}
               value={t.value}
               rightSection={
-                t.value === 'placed' && waitingCount > 0 ? (
-                  <Badge size="sm" color="red" circle={waitingCount < 10}>
-                    {waitingCount >= 50 ? '50+' : waitingCount}
+                t.value === 'attention' && stuck.length > 0 ? (
+                  <Badge size="sm" color="red" circle={stuck.length < 10}>
+                    {stuck.length}
                   </Badge>
                 ) : null
               }
@@ -89,22 +134,37 @@ export function OrdersPage() {
           ))}
         </Tabs.List>
       </Tabs>
+      {tab === 'attention' && <StuckOrders rows={stuck} loading={attention.isLoading} onOpen={setOpenId} />}
+      {tab !== 'attention' && (
+      <Group>
+      <TextInput
+        placeholder="Order number, shop or product"
+        leftSection={<IconSearch size={16} />}
+        value={search}
+        onChange={(e) => setSearch(e.currentTarget.value)}
+        w={300}
+        aria-label="Search orders"
+      />
       <Select
         placeholder="All wholesalers"
         clearable
         searchable
         value={wholesalerId || null}
         onChange={(v) => set('wholesalerId', v)}
-        data={(wholesalers.data?.items ?? []).map((w) => ({ value: w.id, label: w.name }))}
+        data={(wholesalers.data?.items ?? []).map((w) => ({ value: w.id, label: w.businessName ?? w.name }))}
         w={260}
         aria-label="Wholesaler"
       />
+      </Group>
+      )}
 
       {list.error && <Alert color="red">{errorMessage(list.error)}</Alert>}
-      {list.isLoading ? (
+      {tab === 'attention' ? null : list.isLoading ? (
         <Loader />
       ) : orders.length === 0 ? (
-        <EmptyState icon={IconReceipt} title="No orders here">Orders appear as soon as retailers place them. Try another tab or wholesaler.</EmptyState>
+        <EmptyState icon={IconReceipt} title="No orders here">
+          Orders appear as soon as retailers place them. Try another tab, shop or search.
+        </EmptyState>
       ) : (
         <Table highlightOnHover verticalSpacing="xs">
           <Table.Thead>
@@ -123,21 +183,21 @@ export function OrdersPage() {
               <Table.Tr key={o.id} {...rowLink(() => setOpenId(o.id))}>
                 <Table.Td ff="monospace" fz="sm">
                   {o.orderNumber}
-                  {o.handedBack && (
-                    <Text size="xs" c="orange" fw={600} ff="text">
-                      Handed back by wholesaler
+                  {o.attention && (
+                    <Text size="xs" c="red" fw={600} ff="text">
+                      {ATTENTION_LABEL[o.attention]}
                     </Text>
                   )}
-                  {o.paymentMethod === 'pay_later' && (
+                  {o.paymentMethod && o.paymentMethod !== 'normal' && (
                     <Text size="xs" c="violet" fw={600} ff="text">
-                      Pay later
+                      {SETTLE_LABEL[o.paymentMethod]}
                     </Text>
                   )}
                 </Table.Td>
                 <Table.Td>{o.retailer.shopName}</Table.Td>
                 <Table.Td c={o.wholesaler ? undefined : 'dimmed'}>{o.wholesaler?.businessName ?? '—'}</Table.Td>
                 <Table.Td ta="right">{count(o.itemCount)}</Table.Td>
-                <Table.Td ta="right">{rupees(o.totalPaise)}</Table.Td>
+                <Table.Td ta="right">{units(o.totalPaise)}</Table.Td>
                 <Table.Td>
                   <OrderStatusBadge status={o.status} />
                 </Table.Td>

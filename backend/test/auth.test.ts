@@ -198,7 +198,7 @@ describe('phone OTP signup and login', () => {
       registrationToken: verify.json().registrationToken,
       name: 'Rider',
       consent: true,
-      profile: { role: 'delivery' },
+      profile: { role: 'delivery', vehicleType: 'Bike', vehicleNumber: 'MH12AB1234' },
       ...device,
     });
     expect(res.statusCode).toBe(403);

@@ -49,14 +49,14 @@ export const userStatus = pgEnum('user_status', ['pending', 'approved', 'blocked
 export const clientApp = pgEnum('client_app', ['partpoint', 'delivery', 'admin']);
 export const otpChannel = pgEnum('otp_channel', ['sms', 'email']);
 export const otpPurpose = pgEnum('otp_purpose', ['login', 'signup', 'reset_password', 'verify_email']);
-export const productStatus = pgEnum('product_status', ['draft', 'active', 'hidden', 'blocked']);
+export const productStatus = pgEnum('product_status', ['draft', 'active', 'hidden', 'blocked', 'pending']);
 export const discountType = pgEnum('discount_type', ['percent', 'flat']);
 /** 'placed': orders created without online payment (settled offline in v1). The rest are for a future gateway. */
 export const checkoutStatus = pgEnum('checkout_status', ['pending_payment', 'paid', 'failed', 'expired', 'placed']);
 export const paymentStatus = pgEnum('payment_status', ['created', 'authorized', 'captured', 'failed', 'refunded']);
 /**
- * placed: waiting for Partpoint (the admin) to choose a wholesaler.
- * forwarded: sent to a wholesaler, who accepts it (or hands it back to the admin).
+ * placed: with the wholesaler whose shop it was bought from, who accepts or rejects it.
+ * forwarded: only on orders from before retailers ordered straight from wholesalers.
  */
 export const orderStatus = pgEnum('order_status', [
   'placed',
@@ -274,11 +274,16 @@ export const brands = pgTable(
   (t) => [uniqueIndex('brands_slug_uq').on(t.slug)],
 );
 
-/** Partpoint's catalog, maintained by the admin. Wholesalers supply it through supplier_offers. */
+/**
+ * A product in one wholesaler's shop. The wholesaler adds it ('pending'), the admin checks, edits and
+ * publishes it ('active') or refuses it ('blocked', with statusReason).
+ */
 export const products = pgTable(
   'products',
   {
     id: id(),
+    /** Whose shop it is in. Null only for old catalog items no wholesaler stocked; those are never sold. */
+    wholesalerId: uuid().references(() => users.id),
     categoryId: uuid()
       .notNull()
       .references(() => categories.id),
@@ -299,6 +304,7 @@ export const products = pgTable(
   (t) => [
     index('products_category_status_idx').on(t.categoryId, t.status),
     index('products_brand_idx').on(t.brandId),
+    index('products_wholesaler_idx').on(t.wholesalerId, t.status),
     index('products_status_created_idx').on(t.status, t.createdAt.desc(), t.id.desc()),
     // Requires the pg_trgm extension (migration 0002).
     index('products_name_trgm_idx').using('gin', t.name.op('gin_trgm_ops')),
@@ -316,9 +322,11 @@ export const productVariants = pgTable(
     sku: text(),
     name: text().notNull(), // e.g. "Black", "With frame", "Pack of 10"
     mrpPaise: paise().notNull(),
-    /** What retailers pay Partpoint (GST inclusive). */
+    /** What retailers pay the wholesaler (GST inclusive). */
     pricePaise: paise().notNull(),
     minOrderQty: integer().notNull().default(1),
+    /** Units that can be sold now. Orders take from it; increases by the wholesaler need the admin's approval. */
+    stockQty: integer().notNull().default(0),
     isActive: boolean().notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -327,6 +335,7 @@ export const productVariants = pgTable(
     index('product_variants_product_idx').on(t.productId),
     check('product_variants_price_ck', sql`${t.pricePaise} > 0 AND ${t.pricePaise} <= ${t.mrpPaise}`),
     check('product_variants_moq_ck', sql`${t.minOrderQty} >= 1`),
+    check('product_variants_stock_ck', sql`${t.stockQty} >= 0`),
   ],
 );
 
@@ -349,30 +358,35 @@ export const priceSlabs = pgTable(
 );
 
 /**
- * A wholesaler's stock of one catalog variant and the price Partpoint pays them for it.
- * Retailers never see these; the admin uses them to choose who fulfils an order.
+ * A wholesaler asking to change a published variant: more stock, a different price, or both.
+ * Nothing changes until the admin approves. Stock is an amount to add, not a new total, so units
+ * sold while the request waits are never counted twice.
  */
-export const supplierOffers = pgTable(
-  'supplier_offers',
+export const variantChanges = pgTable(
+  'variant_changes',
   {
     id: id(),
-    wholesalerId: uuid()
-      .notNull()
-      .references(() => users.id),
     variantId: uuid()
       .notNull()
       .references(() => productVariants.id, { onDelete: 'cascade' }),
-    supplyPricePaise: paise().notNull(),
-    stockQty: integer().notNull().default(0),
-    isActive: boolean().notNull().default(true),
+    wholesalerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    addStock: integer().notNull().default(0),
+    newPricePaise: paise(),
+    newMrpPaise: paise(),
+    /** pending, approved, rejected or withdrawn. */
+    status: text().notNull().default('pending'),
+    reason: text(),
+    decidedBy: uuid().references(() => users.id),
+    decidedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
-    updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex('supplier_offers_wholesaler_variant_uq').on(t.wholesalerId, t.variantId),
-    index('supplier_offers_variant_idx').on(t.variantId),
-    check('supplier_offers_stock_ck', sql`${t.stockQty} >= 0`),
-    check('supplier_offers_price_ck', sql`${t.supplyPricePaise} > 0`),
+    uniqueIndex('variant_changes_one_pending_uq').on(t.variantId).where(sql`${t.status} = 'pending'`),
+    index('variant_changes_status_idx').on(t.status, t.createdAt),
+    check('variant_changes_stock_ck', sql`${t.addStock} >= 0`),
+    check('variant_changes_status_ck', sql`${t.status} IN ('pending', 'approved', 'rejected', 'withdrawn')`),
   ],
 );
 
@@ -538,9 +552,14 @@ export const payments = pgTable(
  * An order (or one part of a split order). The wholesaler is empty until the admin forwards it;
  * a split creates sibling orders in the same checkout, numbered PP-…-000042-2, -3 and so on.
  */
-export const paymentMethod = pgEnum('payment_method', ['normal', 'pay_later']);
+/**
+ * normal: the retailer settles directly with the wholesaler.
+ * on_delivery: the rider collects it for the wholesaler (only for retailers paired with that wholesaler).
+ * pay_later: settled within the days agreed with that wholesaler.
+ */
+export const paymentMethod = pgEnum('payment_method', ['normal', 'pay_later', 'on_delivery']);
 
-/** A retailer's Pay Later credit for goods from one wholesaler. The money is owed to us. */
+/** A retailer paired with one wholesaler by the admin: settle on delivery, and settle later up to a limit (0 = no later). */
 export const creditAccounts = pgTable(
   'credit_accounts',
   {
@@ -552,6 +571,8 @@ export const creditAccounts = pgTable(
       .notNull()
       .references(() => users.id),
     creditLimitPaise: paise().notNull(),
+    /** The rider may collect the amount on delivery. */
+    onDelivery: boolean().notNull().default(true),
     /** Days to pay, counted from delivery. Copied to each order when it is placed. */
     dueDays: integer().notNull(),
     isActive: boolean().notNull().default(true),
@@ -583,7 +604,15 @@ export const orders = pgTable(
     discountPaise: paise().notNull().default(0),
     deliveryFeePaise: paise().notNull().default(0),
     totalPaise: paise().notNull(),
-    /** Partpoint's margin: goods value (after discount) minus what the wholesaler is paid. Set on forwarding. */
+    /**
+     * The retailer deals with the wholesaler directly. False on orders from before that change, when
+     * the platform collected the amount and paid the wholesaler.
+     */
+    direct: boolean().notNull().default(true),
+    /**
+     * Platform commission. On direct orders the wholesaler owes it (plus the delivery fee) to us;
+     * a coupon is our cost, so it is taken off. It can be negative when a coupon is larger.
+     */
     commissionPaise: paise().notNull().default(0),
     deliveryOtpHash: text(), // unused: the delivery OTP is derived from OTP_SECRET + order id (see delivery-otp.ts)
     /** When the assigned delivery partner accepted the job. */
@@ -600,10 +629,21 @@ export const orders = pgTable(
     /** Pay Later only: the account whose credit this order uses, and the days to pay agreed at checkout. */
     creditAccountId: uuid().references(() => creditAccounts.id),
     payLaterDays: integer(),
-    /** What the rider earns for this delivery, set by the admin when forwarding. Null on older orders: the setting at delivery time applies. */
+    /** What the rider earns for this delivery, copied from the settings when placed; the admin can change it. Null on older orders: the setting at delivery time applies. */
     deliveryEarningPaise: paise(),
     /** When the rider said they are almost there. The retailer is told once. */
     arrivingNotifiedAt: timestamp({ withTimezone: true }),
+    /** When the wholesaler packed it: riders are being looked for from then on. */
+    packedAt: timestamp({ withTimezone: true }),
+    lastOfferedAt: timestamp({ withTimezone: true }),
+    /** Nobody took it in time, so the admin was asked to choose a rider. */
+    noRiderAt: timestamp({ withTimezone: true }),
+    /** on_delivery: when the rider took the amount from the retailer. */
+    collectedAt: timestamp({ withTimezone: true }),
+    /** When the wholesaler confirmed receiving the amount (from the rider, or straight from the retailer). */
+    settledAt: timestamp({ withTimezone: true }),
+    /** retailer, wholesaler (rejected) or admin. */
+    cancelledBy: text(),
     cancelReason: text(),
     deliveredAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
@@ -618,6 +658,7 @@ export const orders = pgTable(
     index('orders_status_idx').on(t.status),
     index('orders_checkout_idx').on(t.checkoutId),
     index('orders_credit_account_idx').on(t.creditAccountId),
+    index('orders_unassigned_idx').on(t.lastOfferedAt).where(sql`${t.status} = 'packed'`),
     check(
       'orders_pay_later_ck',
       sql`(${t.paymentMethod} = 'pay_later') = (${t.creditAccountId} IS NOT NULL AND ${t.payLaterDays} IS NOT NULL)`,
@@ -674,7 +715,7 @@ export const orderItems = pgTable(
     qty: integer().notNull(),
     unitPricePaise: paise().notNull(),
     lineTotalPaise: paise().notNull(),
-    /** What the wholesaler is paid per unit; set when the admin forwards the order. */
+    /** Old orders only: what the wholesaler was paid per unit. */
     supplyUnitPricePaise: paise(),
   },
   (t) => [index('order_items_order_idx').on(t.orderId), check('order_items_qty_ck', sql`${t.qty} > 0`)],
@@ -753,6 +794,29 @@ export const wholesalerPayouts = pgTable(
   (t) => [
     index('wholesaler_payouts_wholesaler_idx').on(t.wholesalerId, t.paidAt),
     check('wholesaler_payouts_amount_ck', sql`${t.amountPaise} > 0`),
+  ],
+);
+
+/** Commission and delivery fees received from wholesalers for direct orders. */
+export const commissionReceipts = pgTable(
+  'commission_receipts',
+  {
+    id: id(),
+    wholesalerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    amountPaise: paise().notNull(),
+    reference: text().notNull(),
+    note: text(),
+    receivedAt: timestamp({ withTimezone: true }).notNull(),
+    createdBy: uuid()
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('commission_receipts_wholesaler_idx').on(t.wholesalerId, t.receivedAt),
+    check('commission_receipts_amount_ck', sql`${t.amountPaise} > 0`),
   ],
 );
 

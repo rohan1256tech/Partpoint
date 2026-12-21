@@ -19,6 +19,7 @@ import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,8 +91,8 @@ fun LoginScreen(
             Spacer(Modifier.height(40.dp))
             `in`.partpoint.core.ui.BrandMark(size = 56.dp)
             Spacer(Modifier.height(14.dp))
-            Text(appTitle, style = MaterialTheme.typography.headlineMedium, color = androidx.compose.ui.graphics.Color.White)
-            Text(`in`.partpoint.core.ui.Brand.TAGLINE, style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+            `in`.partpoint.core.ui.Wordmark(textSize = 32.sp, onDark = true, showMark = false, suffix = appTitle.removePrefix(`in`.partpoint.core.ui.Brand.NAME).trim().ifEmpty { null })
+            Text(`in`.partpoint.core.ui.Brand.TAGLINE, style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Orange)
             Spacer(Modifier.height(8.dp))
             Text(tagline, style = MaterialTheme.typography.bodyMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f))
         }
@@ -108,7 +109,7 @@ fun LoginScreen(
         ErrorText(s.error)
         PrimaryButton("Sign in", onClick = vm::signIn, loading = s.busy)
         Text(
-            "Our team approves every sign-in, and your account works on one phone at a time. Forgot your password? Contact Sakshay Connect.",
+            "Our team approves every sign-in, and your account works on one phone at a time. Forgot your password? Contact Rabzo.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

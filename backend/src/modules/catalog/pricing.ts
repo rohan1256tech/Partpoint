@@ -32,8 +32,8 @@ export function unitPriceFor(variant: Pick<PricedVariant, 'pricePaise' | 'slabs'
 /** Returns a list of problems; empty when the pricing is consistent. */
 export function pricingProblems(v: PricedVariant): string[] {
   const problems: string[] = [];
-  if (v.pricePaise > v.mrpPaise) problems.push('Price cannot be higher than MRP');
-  if (v.slabs.length > MAX_SLABS) problems.push(`At most ${MAX_SLABS} bulk price slabs`);
+  if (v.pricePaise > v.mrpPaise) problems.push('The rate cannot be higher than the MRP');
+  if (v.slabs.length > MAX_SLABS) problems.push(`At most ${MAX_SLABS} bulk rates`);
 
   const sorted = [...v.slabs].sort((a, b) => a.minQty - b.minQty);
   let prevQty = v.minOrderQty;
@@ -46,7 +46,7 @@ export function pricingProblems(v: PricedVariant): string[] {
           : `Duplicate slab quantity ${s.minQty}`,
       );
     } else if (s.pricePaise >= prevPrice) {
-      problems.push(`Slab for ${s.minQty}+ units must be cheaper than the previous price`);
+      problems.push(`The rate for ${s.minQty}+ pieces must be lower than the one before it`);
     }
     prevQty = Math.max(prevQty, s.minQty);
     prevPrice = Math.min(prevPrice, s.pricePaise);
