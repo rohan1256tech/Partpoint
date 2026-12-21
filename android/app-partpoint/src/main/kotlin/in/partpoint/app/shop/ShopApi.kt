@@ -21,8 +21,25 @@ import retrofit2.http.Streaming
 @Serializable data class Brand(val id: String, val name: String, val slug: String, val logoUrl: String? = null)
 @Serializable data class Banner(val id: String, val title: String, val imageUrl: String, val linkType: String = "none", val linkValue: String? = null)
 
-/** Who fulfils an order. Retailers never get this (they buy from Partpoint); a wholesaler sees itself. */
-@Serializable data class WholesalerRef(val id: String, val businessName: String, val city: String = "", val state: String = "")
+/** The wholesaler's shop an order was placed with. */
+@Serializable data class WholesalerRef(val id: String, val businessName: String)
+
+/** A wholesaler's shop, as the retailer sees it in the list (backend Shop). */
+@Serializable
+data class Shop(
+    val id: String,
+    val name: String,
+    val city: String,
+    val state: String = "",
+    val productCount: Int = 0,
+    val photos: List<String> = emptyList(),
+    /** From the retailer's default address; null until both have a location. */
+    val distanceKm: Double? = null,
+    /** The admin paired the two, so the order can be settled on delivery. */
+    val paired: Boolean = false,
+)
+
+@Serializable data class ShopRef(val id: String, val name: String, val city: String = "")
 
 @Serializable
 data class ProductSummary(
@@ -37,11 +54,12 @@ data class ProductSummary(
     val thumbnailUrl: String? = null,
     val ratingAvg: Double = 0.0,
     val ratingCount: Int = 0,
-    /** draft | active | hidden | blocked (the seller sees all of them; buyers only active). */
+    val shop: ShopRef? = null,
+    /** draft | pending | active | hidden | blocked (the seller sees all of them; buyers only active). */
     val status: String = "active",
     val statusReason: String? = null,
-    /** Wholesaler only: how many units of it they have listed. */
-    val myStockQty: Int? = null,
+    /** Wholesaler only: stock or rate changes waiting for approval. */
+    val pendingChanges: Int = 0,
 )
 
 @Serializable data class Slab(val minQty: Int, val pricePaise: Long)
@@ -52,21 +70,20 @@ data class Variant(
     val name: String,
     val sku: String? = null,
     val mrpPaise: Long,
-    /** Left out for wholesalers, who only see their own supply price. */
-    val pricePaise: Long = 0,
+    val pricePaise: Long,
     val stockQty: Int,
     val minOrderQty: Int = 1,
     val isActive: Boolean = true,
     val slabs: List<Slab> = emptyList(),
-    /** Wholesaler only: their own stock and supply price for this variant. */
-    val myOffer: Offer? = null,
+    /** Wholesaler only: what is waiting for the admin. */
+    val pendingChange: PendingChange? = null,
 ) {
     /** The unit price that applies at [qty]: the best bulk slab reached, else the base price. */
     fun unitPriceAt(qty: Int): Long = slabs.filter { qty >= it.minQty }.minOfOrNull { it.pricePaise } ?: pricePaise
 }
 
-/** A wholesaler's stock of a variant and the price Partpoint pays them for it. */
-@Serializable data class Offer(val supplyPricePaise: Long, val stockQty: Int, val isActive: Boolean = true)
+/** Stock to add and new rates that wait for approval on a published variant. */
+@Serializable data class PendingChange(val id: String, val addStock: Int = 0, val newPricePaise: Long? = null, val newMrpPaise: Long? = null, val createdAt: String)
 
 @Serializable data class NamedRef(val id: String, val name: String)
 @Serializable data class ProductImage(val id: String, val url: String, val sortOrder: Int = 0)
@@ -83,6 +100,7 @@ data class ProductDetail(
     val statusReason: String? = null,
     val ratingAvg: Double = 0.0,
     val ratingCount: Int = 0,
+    val shop: ShopRef? = null,
     val category: NamedRef,
     val brand: NamedRef? = null,
     val images: List<ProductImage> = emptyList(),
@@ -91,6 +109,8 @@ data class ProductDetail(
 
 @Serializable
 data class CartLine(
+    val shopId: String? = null,
+    val shopName: String = "",
     val variantId: String,
     val productId: String,
     val productName: String,
@@ -106,11 +126,24 @@ data class CartLine(
     val issue: String? = null,
 )
 
+/** The part of the cart that belongs to one shop. Each shop is ordered from separately. */
+@Serializable
+data class CartShop(
+    val id: String,
+    val name: String,
+    val itemCount: Int,
+    val subtotalPaise: Long,
+    val belowMinOrder: Boolean = false,
+    val canCheckout: Boolean = false,
+    val onDelivery: Boolean = false,
+)
+
 @Serializable data class AppliedCoupon(val code: String, val discountPaise: Long)
 
 @Serializable
 data class Cart(
     val lines: List<CartLine> = emptyList(),
+    val shops: List<CartShop> = emptyList(),
     val itemCount: Int = 0,
     val subtotalPaise: Long = 0,
     val discountPaise: Long = 0,
@@ -137,8 +170,11 @@ data class Address(
     val city: String,
     val state: String,
     val pincode: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val isDefault: Boolean = false,
 ) {
+    val hasLocation get() = latitude != null && longitude != null
     fun oneLine() = listOfNotNull(line1, line2, landmark).joinToString(", ") + ", $city $pincode"
 }
 
@@ -153,14 +189,18 @@ data class AddressInput(
     val city: String,
     val state: String,
     val pincode: String,
+    /** Left out = keep what is saved (the server drops it when the address itself changes). */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val isDefault: Boolean = false,
 )
 
 @Serializable data class PlaceOrderBody(
+    val shopId: String,
     val addressId: String,
     val idempotencyKey: String,
     val couponCode: String? = null,
-    /** "pay_later" needs [payLaterDays], the days to pay the retailer was shown. */
+    /** normal = settle with the shop; on_delivery; pay_later needs [payLaterDays], the days the retailer was shown. */
     val paymentMethod: String = "normal",
     val payLaterDays: Int? = null,
 )
@@ -177,10 +217,12 @@ data class OrderSummary(
     val paymentMethod: String = "normal",
     val wholesaler: WholesalerRef? = null,
     val retailer: RetailerRef? = null,
+    /** 'wholesaler' = the shop could not take the order. */
+    val cancelledBy: String? = null,
     val createdAt: String,
 )
 
-/** The reply to placing an order (backend PlacedOrders): one Partpoint order. */
+/** The reply to placing an order (backend PlacedOrders). */
 @Serializable data class PlacedOrder(val id: String, val orderNumber: String, val totalPaise: Long)
 
 @Serializable data class PlacedOrders(val checkoutId: String, val totalPaise: Long, val orders: List<PlacedOrder>)
@@ -194,15 +236,18 @@ data class OrderItem(
     val qty: Int,
     val unitPricePaise: Long,
     val lineTotalPaise: Long,
-    /** Wholesaler only: what Partpoint pays per unit. */
-    val supplyUnitPricePaise: Long? = null,
 )
 
-@Serializable data class OrderRef(val id: String, val orderNumber: String, val status: String)
 @Serializable data class TimelineEvent(val status: String, val note: String? = null, val at: String)
 @Serializable data class PersonRef(val id: String, val name: String, val phone: String? = null)
 
-/** Retailers and riders get the full address; sellers only the area (city, state, PIN code). */
+/** Where the parcel is collected, with the shop's phone. */
+@Serializable
+data class Pickup(val businessName: String, val addressLine: String = "", val city: String = "", val pincode: String = "", val phone: String? = null) {
+    fun oneLine() = listOf(addressLine, "$city $pincode".trim()).filter { it.isNotBlank() }.joinToString(", ")
+}
+
+/** Where the order goes. */
 @Serializable
 data class OrderAddress(
     val contactName: String? = null,
@@ -232,10 +277,16 @@ data class OrderDetail(
     val address: OrderAddress,
     val items: List<OrderItem>,
     val timeline: List<TimelineEvent>,
-    /** Other parcels of the same purchase, when Partpoint split it. */
-    val siblings: List<OrderRef> = emptyList(),
-    /** Wholesaler only: what Partpoint pays them for these goods. */
-    val supplyTotalPaise: Long? = null,
+    val pickup: Pickup? = null,
+    val distanceKm: Double? = null,
+    /** Wholesaler only: Rabzo's share of this order. */
+    val commissionPaise: Long? = null,
+    /** What the rider collects at the door for the shop, if anything. */
+    val collectPaise: Long? = null,
+    val collectedAt: String? = null,
+    /** When the wholesaler confirmed having the amount. */
+    val settledAt: String? = null,
+    val cancelledBy: String? = null,
     val cancelReason: String? = null,
     val deliveredAt: String? = null,
     val deliveryPartner: PersonRef? = null,
@@ -262,18 +313,23 @@ interface ShopApi {
     @GET("v1/brands") suspend fun brands(): Items<Brand>
     @GET("v1/banners") suspend fun banners(): Items<Banner>
 
+    /** Wholesalers' shops, nearest first. [q] matches the shop, its city or anything it sells. */
+    @GET("v1/shops") suspend fun shops(@Query("q") q: String? = null): Items<Shop>
+    @GET("v1/shops/{id}") suspend fun shop(@Path("id") id: String): Shop
+
     @GET("v1/products")
     suspend fun products(
         @Query("q") q: String? = null,
         @Query("categoryId") categoryId: String? = null,
         @Query("brandId") brandId: String? = null,
+        @Query("shopId") shopId: String? = null,
         @Query("cursor") cursor: String? = null,
         @Query("limit") limit: Int = 20,
     ): Page<ProductSummary>
 
     @GET("v1/products/{id}") suspend fun product(@Path("id") id: String): ProductDetail
 
-    @GET("v1/cart") suspend fun cart(@Query("couponCode") couponCode: String? = null): Cart
+    @GET("v1/cart") suspend fun cart(@Query("couponCode") couponCode: String? = null, @Query("shopId") shopId: String? = null): Cart
     @PUT("v1/cart/items/{variantId}") suspend fun setQty(@Path("variantId") variantId: String, @Body body: QtyBody): Cart
     @DELETE("v1/cart/items/{variantId}") suspend fun removeLine(@Path("variantId") variantId: String): Cart
 
@@ -287,10 +343,10 @@ interface ShopApi {
     @DELETE("v1/me/addresses/{id}") suspend fun deleteAddress(@Path("id") id: String)
 
     @GET("v1/pay-later") suspend fun payLater(): PayLaterOverview
-    @GET("v1/pay-later/quote") suspend fun payLaterQuote(@Query("couponCode") couponCode: String? = null): PayLaterQuote
+    @GET("v1/pay-later/quote") suspend fun payLaterQuote(@Query("shopId") shopId: String, @Query("couponCode") couponCode: String? = null): PayLaterQuote
 
     @POST("v1/orders") suspend fun placeOrder(@Body body: PlaceOrderBody): PlacedOrders
-    @GET("v1/orders") suspend fun orders(@Query("scope") scope: String? = null, @Query("cursor") cursor: String? = null): Page<OrderSummary>
+    @GET("v1/orders") suspend fun orders(@Query("q") q: String? = null, @Query("scope") scope: String? = null, @Query("cursor") cursor: String? = null, @Query("limit") limit: Int = 50): Page<OrderSummary>
     @GET("v1/orders/{id}") suspend fun order(@Path("id") id: String): OrderDetail
     @POST("v1/orders/{id}/cancel") suspend fun cancelOrder(@Path("id") id: String, @Body body: ReasonBody): OrderDetail
 

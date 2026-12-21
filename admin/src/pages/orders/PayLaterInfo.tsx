@@ -2,14 +2,14 @@ import { Alert, Badge, Button, Group, Stack, Text, TextInput } from '@mantine/co
 import { useState } from 'react';
 import { api } from '../../api/client';
 import type { OrderDetail, PayLaterState } from '../../api/types';
-import { date, rupees } from '../../lib/format';
+import { date, units } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
 const STATES: Record<PayLaterState, [string, string]> = {
   not_due: ['Not delivered yet', 'gray'],
-  due: ['To be paid', 'blue'],
+  due: ['To be settled', 'blue'],
   overdue: ['Overdue', 'red'],
-  paid: ['Paid', 'green'],
+  paid: ['Settled', 'green'],
   cancelled: ['Cancelled', 'gray'],
 };
 
@@ -22,35 +22,34 @@ export function PayLaterBadge({ state }: { state: PayLaterState }) {
   );
 }
 
-/** What is owed on a Pay Later order, and the way back to a normal order while it waits. */
+/** What is open on a Settle Later order, and the way back to a normal order while it waits. */
 export function PayLaterInfo({ o, invalidate }: { o: OrderDetail; invalidate: string[][] }) {
   const [changing, setChanging] = useState(false);
   const [reason, setReason] = useState('');
   const change = useAction({
     run: () => api.post(`/v1/admin/pay-later/bills/${o.id}/switch-to-normal`, { reason }),
-    success: 'Changed to a normal order',
-    invalidate: [...invalidate, ['order-suppliers', o.id], ['pay-later']],
+    success: 'Changed to settling directly',
+    invalidate: [...invalidate, ['pay-later']],
     onDone: () => setChanging(false),
   });
   const p = o.payLater;
   if (!p) return null;
   return (
-    <Alert color={p.state === 'overdue' ? 'red' : 'violet'} title="Pay Later order">
+    <Alert color={p.state === 'overdue' ? 'red' : 'violet'} title="Settle Later order">
       <Stack gap="xs">
         <Group gap="xs">
           <PayLaterBadge state={p.state} />
           <Text size="sm">
-            {p.dueAt ? `Due ${date(p.dueAt)}` : `Due ${p.dueDays} days after delivery`} · {rupees(p.paidPaise)} paid, {rupees(p.remainingPaise)} left
+            {p.dueAt ? `Due ${date(p.dueAt)}` : `Due ${p.dueDays} days after delivery`} · {units(p.paidPaise)} settled, {units(p.remainingPaise)} left
           </Text>
         </Group>
         {o.status === 'placed' && (
           <>
-            <Text size="sm">Only wholesalers linked to this retailer are shown, and the order cannot be split.</Text>
             {changing ? (
               <Group align="flex-end">
                 <TextInput
                   flex={1}
-                  label="The retailer must agree to pay normally. What did they say?"
+                  label="The retailer must agree to settle directly. What did they say?"
                   maxLength={500}
                   value={reason}
                   onChange={(e) => setReason(e.currentTarget.value)}
@@ -64,7 +63,7 @@ export function PayLaterInfo({ o, invalidate }: { o: OrderDetail; invalidate: st
               </Group>
             ) : (
               <Button size="xs" variant="default" w="fit-content" onClick={() => setChanging(true)}>
-                Change to a normal order
+                Change to settling directly
               </Button>
             )}
           </>

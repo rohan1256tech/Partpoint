@@ -57,6 +57,8 @@ class SessionViewModel @Inject constructor(
     }
 
     fun reload() = act { auth.reloadMe() }
+    /** Same as [reload], without a spinner or an error: the next try is seconds away. */
+    fun checkQuietly() = viewModelScope.launch { runCatching { auth.reloadMe() } }
     fun signOut() = act { auth.signOut() }
     fun deleteAccount(reason: String?) = act { auth.deleteAccount(reason) }
 
@@ -76,6 +78,8 @@ class SessionViewModel @Inject constructor(
 /** Shown until an admin approves the account (the API keeps pending users out of everything else). */
 @Composable
 fun PendingApprovalScreen(me: Me, vm: SessionViewModel = hiltViewModel()) {
+    // Opens the app by itself as soon as the team approves.
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush { vm.checkQuietly() }
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     ScreenColumn {
@@ -83,14 +87,14 @@ fun PendingApprovalScreen(me: Me, vm: SessionViewModel = hiltViewModel()) {
             `in`.partpoint.core.ui.BrandMark(size = 48.dp)
             Spacer(Modifier.height(12.dp))
             Text("Thanks, ${me.name.substringBefore(' ')}", style = MaterialTheme.typography.headlineSmall, color = androidx.compose.ui.graphics.Color.White)
-            Text(if (me.loginPending) "Waiting for sign-in approval" else "Your account is under review", style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Yellow)
+            Text(if (me.loginPending) "Waiting for sign-in approval" else "Your account is under review", style = MaterialTheme.typography.titleSmall, color = `in`.partpoint.core.ui.BrandColors.Orange)
         }
         Text(
             if (me.loginPending) "Our team approves every sign-in to keep your account safe. Once this phone is approved, any other phone using your account is signed out." else "We check every new business account to keep the network safe. The app opens fully as soon as our team approves you, and you get a notification.",
             style = MaterialTheme.typography.bodyLarge,
         )
         ApprovalStep(done = true, title = if (me.loginPending) "Password accepted" else "Account created", body = if (me.loginPending) "Your request has reached our team." else "Your details have reached our team.")
-        ApprovalStep(done = false, title = "Review by Sakshay Connect", body = if (me.loginPending) "We check it is really you." else "We verify your business details.")
+        ApprovalStep(done = false, title = "Review by Rabzo", body = if (me.loginPending) "We check it is really you." else "We verify your business details.")
         ApprovalStep(done = false, title = "Start using the app", body = "Shop, supply or deliver, depending on your account.")
         ErrorText(error)
         PrimaryButton("Check again", onClick = vm::reload, loading = busy)

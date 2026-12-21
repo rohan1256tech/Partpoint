@@ -1,6 +1,6 @@
 /* A dark sidebar in both themes: the brand frame around the work. */
 .navbar {
-  background: #111114;
+  background: #0a0a0c;
   border-right: none;
   color: #e9e9ec;
 }
@@ -32,13 +32,13 @@
 }
 
 .link[data-active] {
-  background: #ffc51a;
-  color: #111114;
+  background: #ff7a00;
+  color: #0a0a0c;
   font-weight: 700;
 }
 
 .link[data-active]:hover {
-  background: #ffcd3b;
+  background: #ff9024;
 }
 
 .footer {

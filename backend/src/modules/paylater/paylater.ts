@@ -1,9 +1,10 @@
 /**
- * Pay later. The admin links a retailer to a wholesaler with a credit limit and days to pay.
- * The retailer owes Sakshay Connect (never the wholesaler, whose name stays hidden from them).
+ * Shop pairs. The admin pairs a retailer with a wholesaler. A pair can settle on delivery (the rider
+ * collects for the wholesaler) and, with a limit above zero, settle later within some days.
+ * The retailer owes the wholesaler, who records what they received (the admin can too).
  *
- * Nothing stores a balance: what is owed is always the pay-later orders that were not cancelled,
- * minus the payments that were not voided. Credit is used from the moment an order is placed.
+ * Nothing stores a balance: what is owed is always the settle-later orders that were not cancelled,
+ * minus the payments that were not voided. The limit is used from the moment an order is placed.
  * A bill is due `payLaterDays` after delivery.
  */
 import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm';
@@ -28,7 +29,6 @@ export interface Bill {
   orderNumber: string;
   orderStatus: string;
   retailer: { id: string; shopName: string };
-  /** Never shown to the retailer. */
   wholesaler: { id: string; businessName: string } | null;
   totalPaise: number;
   paidPaise: number;
@@ -47,6 +47,8 @@ export interface CreditAccount {
   creditLimitPaise: number;
   dueDays: number;
   isActive: boolean;
+  /** The rider may collect the amount on delivery. */
+  onDelivery: boolean;
   usedPaise: number;
   availablePaise: number;
   overduePaise: number;
@@ -103,7 +105,7 @@ export class PayLaterService {
 
   // ---------------------------------------------------------------- reading
 
-  async bills(where: SQL, showWholesaler: boolean, db: Db = this.db): Promise<{ items: Bill[]; hasMore: boolean }> {
+  async bills(where: SQL, db: Db = this.db): Promise<{ items: Bill[]; hasMore: boolean }> {
     const { rows } = await db.execute<BillRow>(sql`
       SELECT b.id, b.order_number, b.status, b.retailer_id, rp.shop_name, b.wholesaler_id, wp.business_name,
              b.total_paise, b.paid, b.remaining, b.pay_later_days, b.state,
@@ -121,7 +123,7 @@ export class PayLaterService {
       orderNumber: r.order_number,
       orderStatus: r.status,
       retailer: { id: r.retailer_id, shopName: r.shop_name },
-      wholesaler: showWholesaler && r.wholesaler_id ? { id: r.wholesaler_id, businessName: r.business_name ?? '' } : null,
+      wholesaler: r.wholesaler_id ? { id: r.wholesaler_id, businessName: r.business_name ?? '' } : null,
       totalPaise: Number(r.total_paise),
       paidPaise: Number(r.paid),
       remainingPaise: Number(r.remaining),
@@ -134,7 +136,7 @@ export class PayLaterService {
   }
 
   async bill(orderId: string): Promise<Bill | null> {
-    return (await this.bills(sql`b.id = ${orderId}`, true)).items[0] ?? null;
+    return (await this.bills(sql`b.id = ${orderId}`)).items[0] ?? null;
   }
 
   async totals(where: SQL): Promise<{ owedPaise: number; duePaise: number; overduePaise: number }> {
@@ -148,9 +150,9 @@ export class PayLaterService {
   }
 
   async accounts(where: SQL = sql`true`, db: Db = this.db): Promise<CreditAccount[]> {
-    const { rows } = await db.execute<Record<string, string> & { due_days: number; is_active: boolean }>(sql`
+    const { rows } = await db.execute<Record<string, string> & { due_days: number; is_active: boolean; on_delivery: boolean }>(sql`
       SELECT a.id, a.retailer_id, rp.shop_name, a.wholesaler_id, wp.business_name, a.credit_limit_paise, a.due_days,
-             a.is_active, COALESCE(t.used, 0) AS used, COALESCE(t.overdue, 0) AS overdue
+             a.is_active, a.on_delivery, COALESCE(t.used, 0) AS used, COALESCE(t.overdue, 0) AS overdue
       FROM credit_accounts a
       JOIN retailer_profiles rp ON rp.user_id = a.retailer_id
       JOIN wholesaler_profiles wp ON wp.user_id = a.wholesaler_id
@@ -170,6 +172,7 @@ export class PayLaterService {
         creditLimitPaise: limit,
         dueDays: r.due_days,
         isActive: r.is_active,
+        onDelivery: r.on_delivery,
         usedPaise: used,
         availablePaise: Math.max(0, limit - used),
         overduePaise: Number(r.overdue),
@@ -180,15 +183,14 @@ export class PayLaterService {
   // ---------------------------------------------------------------- ordering
 
   /**
-   * Picks the account for a pay-later order: an active link to an approved wholesaler that stocks
-   * every item and has enough credit left; the one with the most credit left wins. With [lock],
-   * the retailer's accounts stay locked until the transaction ends, so parallel orders cannot
-   * together pass a limit.
+   * Checks a settle-later order from one shop: an active pair with enough of its limit left and
+   * nothing overdue. With [lock], the pair stays locked until the transaction ends, so parallel
+   * orders cannot together pass the limit.
    */
   async choose(
     db: Db,
     retailerId: string,
-    lines: { variantId: string; qty: number }[],
+    wholesalerId: string,
     totalPaise: number,
     lock: boolean,
   ): Promise<{ accountId: string; dueDays: number }> {
@@ -196,65 +198,14 @@ export class PayLaterService {
       await db
         .select({ id: creditAccounts.id })
         .from(creditAccounts)
-        .where(eq(creditAccounts.retailerId, retailerId))
-        .orderBy(asc(creditAccounts.id))
+        .where(and(eq(creditAccounts.retailerId, retailerId), eq(creditAccounts.wholesalerId, wholesalerId)))
         .for('update');
     }
-    const accounts = await this.accounts(
-      sql`a.retailer_id = ${retailerId} AND a.is_active AND EXISTS (
-        SELECT 1 FROM users wu WHERE wu.id = a.wholesaler_id AND wu.status = 'approved' AND wu.deleted_at IS NULL)`,
-      db,
-    );
-    if (accounts.length === 0) throw conflict('PAY_LATER_UNAVAILABLE', 'Pay Later is not set up for your shop yet');
-    const { rows } = await db.execute<{ n: number }>(
-      sql`SELECT count(*)::int AS n FROM ${BILLS} b WHERE b.retailer_id = ${retailerId} AND b.state = 'overdue'`,
-    );
-    if ((rows[0]?.n ?? 0) > 0) throw conflict('PAY_LATER_OVERDUE', 'Pay your overdue bills to use Pay Later again');
-
-    const withCredit = accounts.filter((a) => a.availablePaise >= totalPaise);
-    if (withCredit.length === 0) throw conflict('PAY_LATER_LIMIT', 'This order is more than your remaining Pay Later credit');
-    withCredit.sort((a, b) => b.availablePaise - a.availablePaise || a.id.localeCompare(b.id));
-    for (const a of withCredit) {
-      if (await this.stocksAll(db, a.wholesaler.id, lines)) return { accountId: a.id, dueDays: a.dueDays };
-    }
-    throw conflict('PAY_LATER_ITEMS', 'Some items in your cart cannot be bought with Pay Later');
-  }
-
-  private async stocksAll(db: Db, wholesalerId: string, lines: { variantId: string; qty: number }[]): Promise<boolean> {
-    for (const l of lines) {
-      const { rows } = await db.execute(sql`
-        SELECT 1 FROM supplier_offers so
-        WHERE so.wholesaler_id = ${wholesalerId} AND so.variant_id = ${l.variantId} AND so.is_active AND so.stock_qty >= ${l.qty}`);
-      if (rows.length === 0) return false;
-    }
-    return lines.length > 0;
-  }
-
-  /**
-   * The account to use when a pay-later order is sent to [wholesalerId]. It must be linked to the
-   * retailer. Moving the order to another account needs enough credit there; staying on the same
-   * one does not, because the order already counts towards it.
-   */
-  async accountForForward(
-    tx: Tx,
-    o: { retailerId: string; creditAccountId: string | null; totalPaise: number },
-    wholesalerId: string,
-  ): Promise<string> {
-    const [link] = await tx
-      .select()
-      .from(creditAccounts)
-      .where(and(eq(creditAccounts.retailerId, o.retailerId), eq(creditAccounts.wholesalerId, wholesalerId)))
-      .for('update');
-    if (!link?.isActive) {
-      throw conflict('PAY_LATER_NOT_LINKED', 'This is a Pay Later order. Choose a wholesaler this retailer has an active account with');
-    }
-    if (link.id !== o.creditAccountId) {
-      const [a] = await this.accounts(sql`a.id = ${link.id}`, tx);
-      if (!a || a.availablePaise < o.totalPaise) {
-        throw conflict('PAY_LATER_LIMIT', 'The retailer does not have enough credit left with this wholesaler');
-      }
-    }
-    return link.id;
+    const [a] = await this.accounts(sql`a.retailer_id = ${retailerId} AND a.wholesaler_id = ${wholesalerId} AND a.is_active`, db);
+    if (!a || a.creditLimitPaise === 0) throw conflict('PAY_LATER_UNAVAILABLE', 'Settle Later is not set up with this shop yet');
+    if (a.overduePaise > 0) throw conflict('PAY_LATER_OVERDUE', 'Settle your overdue bills with this shop to use Settle Later again');
+    if (a.availablePaise < totalPaise) throw conflict('PAY_LATER_LIMIT', 'This order is more than your remaining Settle Later limit with this shop');
+    return { accountId: a.id, dueDays: a.dueDays };
   }
 
   // ---------------------------------------------------------------- admin
@@ -276,7 +227,7 @@ export class PayLaterService {
       });
       return this.account(id);
     } catch (err) {
-      if (isUniqueViolation(err)) throw conflict('ACCOUNT_EXISTS', 'This retailer already has an account with this wholesaler');
+      if (isUniqueViolation(err)) throw conflict('ACCOUNT_EXISTS', 'This retailer is already paired with this wholesaler');
       throw err;
     }
   }
@@ -285,14 +236,14 @@ export class PayLaterService {
   async updateAccount(adminId: string, id: string, input: z.infer<typeof updateAccountBody>, ip: string): Promise<CreditAccount> {
     await this.db.transaction(async (tx) => {
       const [before] = await tx.select().from(creditAccounts).where(eq(creditAccounts.id, id)).for('update');
-      if (!before) throw notFound('ACCOUNT_NOT_FOUND', 'Pay Later account not found');
+      if (!before) throw notFound('ACCOUNT_NOT_FOUND', 'Shop pair not found');
       await tx.update(creditAccounts).set(input).where(eq(creditAccounts.id, id));
       await audit(tx, {
         actorId: adminId,
         action: 'pay_later.account_update',
         entity: 'credit_account',
         entityId: id,
-        data: { from: { creditLimitPaise: before.creditLimitPaise, dueDays: before.dueDays, isActive: before.isActive }, to: input },
+        data: { from: { creditLimitPaise: before.creditLimitPaise, dueDays: before.dueDays, isActive: before.isActive, onDelivery: before.onDelivery }, to: input },
         ip,
       });
     });
@@ -301,11 +252,12 @@ export class PayLaterService {
 
   private async account(id: string): Promise<CreditAccount> {
     const [a] = await this.accounts(sql`a.id = ${id}`);
-    if (!a) throw notFound('ACCOUNT_NOT_FOUND', 'Pay Later account not found');
+    if (!a) throw notFound('ACCOUNT_NOT_FOUND', 'Shop pair not found');
     return a;
   }
 
-  async payments(orderId: string) {
+  async payments(orderId: string, wholesalerId?: string) {
+    if (wholesalerId) await this.assertOwn(this.db, orderId, wholesalerId);
     const rows = await this.db
       .select()
       .from(creditPayments)
@@ -322,26 +274,45 @@ export class PayLaterService {
     }));
   }
 
-  /** The order row lock makes parallel payments wait for each other, so a bill is never overpaid. */
-  async recordPayment(adminId: string, orderId: string, input: z.infer<typeof paymentBody>, ip: string): Promise<Bill> {
+  /** Another wholesaler's bill looks exactly like a missing one. */
+  private async assertOwn(db: Db, orderId: string, wholesalerId: string): Promise<void> {
+    const [o] = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.wholesalerId, wholesalerId), eq(orders.paymentMethod, 'pay_later')));
+    if (!o) throw notFound('BILL_NOT_FOUND', 'Settle Later bill not found');
+  }
+
+  /**
+   * Recorded by the admin, or by the wholesaler it is owed to ([ownWholesalerId]). The order row lock
+   * makes parallel payments wait for each other, so a bill is never overpaid.
+   */
+  async recordPayment(
+    adminId: string,
+    orderId: string,
+    input: z.infer<typeof paymentBody>,
+    ip: string,
+    ownWholesalerId?: string,
+  ): Promise<Bill> {
     await this.db.transaction(async (tx) => {
+      if (ownWholesalerId) await this.assertOwn(tx, orderId, ownWholesalerId);
       const [o] = await tx
         .select({ id: orders.id, status: orders.status, method: orders.paymentMethod })
         .from(orders)
         .where(eq(orders.id, orderId))
         .for('update');
-      if (!o || o.method !== 'pay_later') throw notFound('BILL_NOT_FOUND', 'Pay Later bill not found');
+      if (!o || o.method !== 'pay_later') throw notFound('BILL_NOT_FOUND', 'Settle Later bill not found');
 
       // A double click or a retry must not record the money twice.
       const [same] = await tx.select().from(creditPayments).where(eq(creditPayments.idempotencyKey, input.idempotencyKey));
       if (same) {
         if (same.orderId === orderId && same.amountPaise === input.amountPaise) return;
-        throw conflict('IDEMPOTENCY_KEY_REUSED', 'This payment was already used for something else. Refresh and try again');
+        throw conflict('IDEMPOTENCY_KEY_REUSED', 'This entry was already used for something else. Refresh and try again');
       }
-      if (o.status !== 'delivered') throw conflict('NOT_DELIVERED', 'Record payments once the order is delivered');
-      const bill = (await this.bills(sql`b.id = ${orderId}`, true, tx)).items[0];
+      if (o.status !== 'delivered') throw conflict('NOT_DELIVERED', 'Record it once the order is delivered');
+      const bill = (await this.bills(sql`b.id = ${orderId}`, tx)).items[0];
       if (!bill || input.amountPaise > bill.remainingPaise) {
-        throw conflict('OVERPAYMENT', 'The amount is more than what is left to pay');
+        throw conflict('OVERPAYMENT', 'That is more than what is left on this bill');
       }
       const [row] = await tx
         .insert(creditPayments)
@@ -375,7 +346,7 @@ export class PayLaterService {
         .set({ voidedAt: new Date(), voidedBy: adminId, voidReason: reason })
         .where(and(eq(creditPayments.id, paymentId), isNull(creditPayments.voidedAt)))
         .returning({ orderId: creditPayments.orderId, amountPaise: creditPayments.amountPaise });
-      if (!p) throw conflict('PAYMENT_NOT_ACTIVE', 'This payment does not exist or is already cancelled');
+      if (!p) throw conflict('PAYMENT_NOT_ACTIVE', 'This entry does not exist or is already cancelled');
       await audit(tx, {
         actorId: adminId,
         action: 'pay_later.payment_void',
@@ -389,7 +360,7 @@ export class PayLaterService {
     return (await this.bill(orderId)) as Bill;
   }
 
-  /** With the retailer's agreement, when no linked wholesaler can supply the order. */
+  /** With the retailer's and the shop's agreement: they settle directly instead. */
   async switchToNormal(adminId: string, orderId: string, reason: string, ip: string): Promise<{ ok: true }> {
     await this.db.transaction(async (tx) => {
       const [o] = await tx
@@ -397,8 +368,8 @@ export class PayLaterService {
         .from(orders)
         .where(eq(orders.id, orderId))
         .for('update');
-      if (!o || o.method !== 'pay_later') throw notFound('BILL_NOT_FOUND', 'Pay Later bill not found');
-      if (o.status !== 'placed') throw conflict('INVALID_STATUS_TRANSITION', 'Only an order waiting for a wholesaler can be changed');
+      if (!o || o.method !== 'pay_later') throw notFound('BILL_NOT_FOUND', 'Settle Later bill not found');
+      if (o.status !== 'placed') throw conflict('INVALID_STATUS_TRANSITION', 'Only an order the shop has not accepted yet can be changed');
       await tx.update(orders).set({ paymentMethod: 'normal', creditAccountId: null, payLaterDays: null }).where(eq(orders.id, orderId));
       await audit(tx, { actorId: adminId, action: 'pay_later.switch_to_normal', entity: 'order', entityId: orderId, data: { reason }, ip });
     });
@@ -413,14 +384,17 @@ const idParams = z.object({ id: z.uuid() });
 const createAccountBody = z.object({
   retailerId: z.uuid(),
   wholesalerId: z.uuid(),
-  creditLimitPaise: z.number().int().min(100).max(MAX_PAISE),
-  dueDays: z.number().int().min(1).max(365),
+  /** 0 = no settling later, only on delivery. */
+  creditLimitPaise: z.number().int().min(0).max(MAX_PAISE).default(0),
+  dueDays: z.number().int().min(1).max(365).default(15),
+  onDelivery: z.boolean().default(true),
 });
 const updateAccountBody = z
   .object({
     creditLimitPaise: z.number().int().min(0).max(MAX_PAISE).optional(),
     dueDays: z.number().int().min(1).max(365).optional(),
     isActive: z.boolean().optional(),
+    onDelivery: z.boolean().optional(),
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to change');
 const paymentBody = z.object({
@@ -429,7 +403,7 @@ const paymentBody = z.object({
   reference: z.string().trim().min(1).max(100).optional(),
   paidAt: z.coerce
     .date()
-    .refine((d) => d.getTime() <= Date.now() + 5 * 60_000, 'The payment date cannot be in the future')
+    .refine((d) => d.getTime() <= Date.now() + 5 * 60_000, 'The date cannot be in the future')
     .optional(),
   idempotencyKey: z.string().trim().min(8).max(100),
 });
@@ -465,7 +439,7 @@ export const adminPayLaterRoutes: FastifyPluginAsync<Deps> = async (app, { payLa
 
   app.get('/bills', async (req) => {
     const q = parse(stateQuery, req.query);
-    return payLater.bills(sql`${stateFilter(q.state)} ${q.accountId ? sql`AND b.credit_account_id = ${q.accountId}` : sql``}`, true);
+    return payLater.bills(sql`${stateFilter(q.state)} ${q.accountId ? sql`AND b.credit_account_id = ${q.accountId}` : sql``}`);
   });
   app.get('/bills/:id/payments', async (req) => ({ items: await payLater.payments(id(req)) }));
   app.post('/bills/:id/payments', async (req, reply) =>
@@ -477,17 +451,22 @@ export const adminPayLaterRoutes: FastifyPluginAsync<Deps> = async (app, { payLa
   app.post('/payments/:id/void', async (req) => payLater.voidPayment(me(req), id(req), parse(reasonBody, req.body).reason, req.ip));
 };
 
-/** Mounted at /v1/wholesaler/pay-later. Only the wholesaler's own orders; payments are read-only. */
+/** Mounted at /v1/wholesaler/pay-later. What retailers owe this wholesaler, and recording what came in. */
 export const wholesalerPayLaterRoutes: FastifyPluginAsync<Deps> = async (app, { payLater, authenticate }) => {
   app.addHook('preHandler', authenticate({ roles: ['wholesaler'] }));
   app.get('/', async (req) => {
     const mine = sql`b.wholesaler_id = ${me(req)}`;
     const q = parse(stateQuery, req.query);
-    return { totals: await payLater.totals(mine), ...(await payLater.bills(sql`${mine} AND ${stateFilter(q.state)}`, false)) };
+    return { totals: await payLater.totals(mine), ...(await payLater.bills(sql`${mine} AND ${stateFilter(q.state)}`)) };
   });
+  const id = (req: FastifyRequest) => parse(idParams, req.params).id;
+  app.get('/bills/:id/payments', async (req) => ({ items: await payLater.payments(id(req), me(req)) }));
+  app.post('/bills/:id/payments', async (req, reply) =>
+    reply.status(201).send(await payLater.recordPayment(me(req), id(req), parse(paymentBody, req.body), req.ip, me(req))),
+  );
 };
 
-/** Mounted at /v1/pay-later. The retailer's own credit; no wholesaler names. */
+/** Mounted at /v1/pay-later. The retailer's shop pairs and what they owe. */
 export const retailerPayLaterRoutes: FastifyPluginAsync<Deps & { cart: CartService; db: Database }> = async (
   app,
   { payLater, cart, db, authenticate },
@@ -496,22 +475,31 @@ export const retailerPayLaterRoutes: FastifyPluginAsync<Deps & { cart: CartServi
 
   app.get('/', async (req) => {
     const mine = sql`b.retailer_id = ${me(req)}`;
-    const active = (await payLater.accounts(sql`a.retailer_id = ${me(req)}`)).filter((a) => a.isActive);
+    const active = await payLater.accounts(sql`a.retailer_id = ${me(req)} AND a.is_active`);
     return {
-      enabled: active.length > 0,
-      // One order must fit in one account, so this is the largest order possible, not a sum.
-      largestOrderPaise: Math.max(0, ...active.map((a) => a.availablePaise)),
+      enabled: active.some((a) => a.creditLimitPaise > 0),
+      pairs: active.map((a) => ({
+        shop: a.wholesaler,
+        onDelivery: a.onDelivery,
+        limitPaise: a.creditLimitPaise,
+        availablePaise: a.availablePaise,
+        overduePaise: a.overduePaise,
+        dueDays: a.dueDays,
+      })),
       totals: await payLater.totals(mine),
-      ...(await payLater.bills(sql`${mine} AND b.state <> 'cancelled'`, false)),
+      ...(await payLater.bills(sql`${mine} AND b.state <> 'cancelled'`)),
     };
   });
 
-  /** Can the current cart be bought with Pay Later? Uses the same rules as placing the order. */
+  /** Can one shop's part of the cart be settled later? Uses the same rules as placing the order. */
   app.get('/quote', async (req) => {
-    const { couponCode } = parse(z.object({ couponCode: z.string().trim().min(1).max(40).optional() }), req.query);
-    const c = await cart.build(db, me(req), couponCode);
+    const { couponCode, shopId } = parse(
+      z.object({ couponCode: z.string().trim().min(1).max(40).optional(), shopId: z.uuid() }),
+      req.query,
+    );
+    const c = await cart.build(db, me(req), couponCode, shopId);
     try {
-      const { dueDays } = await payLater.choose(db, me(req), c.lines, c.totalPaise, false);
+      const { dueDays } = await payLater.choose(db, me(req), shopId, c.totalPaise, false);
       return { allowed: true, dueDays, reason: null };
     } catch (err) {
       const e = err as { code?: string; message: string };

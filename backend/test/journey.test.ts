@@ -53,25 +53,37 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
   const stores = { addressLine: '7 Lamington Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400007' };
   const near = await join('partpoint', 'near.store', '9812345602', { role: 'wholesaler', businessName: 'Near Store', ...stores });
   const far = await join('partpoint', 'far.store', '9812345603', { role: 'wholesaler', businessName: 'Far Store', ...stores });
-  const rider = await join('delivery', 'raju.rider', '9812345604', { role: 'delivery', vehicleType: 'Bike' });
-  const rider2 = await join('delivery', 'sunil.rider', '9812345605', { role: 'delivery' });
+  const rider = await join('delivery', 'raju.rider', '9812345604', { role: 'delivery', vehicleType: 'Bike', vehicleNumber: 'mh 01 ab 1234' });
+  const rider2 = await join('delivery', 'sunil.rider', '9812345605', { role: 'delivery', vehicleType: 'Bike', vehicleNumber: '22BH1234AA' });
 
   // Both start at zero, so riders earn nothing until the admin sets this.
   await call('PATCH', '/v1/admin/settings', admin, 200, { deliveryFeePaise: 4_000, deliveryEarningPaise: 3_000 });
 
-  // ------------------------------------------------------------ catalog: only the admin, only once published
+  // ------------------------------------------------------------ the shop adds a product, the admin publishes it
   const category = await post('/v1/admin/categories', admin, { name: 'Batteries' }, 201);
-  const draft = { categoryId: category.id, name: 'Aero battery', hsnCode: '85076000', gstRateBps: 1800, variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000 }] };
-  await post('/v1/admin/products', near.token, draft, 403);
-  const product = await post('/v1/admin/products', admin, draft, 201);
+  const draft = {
+    categoryId: category.id,
+    name: 'Aero battery',
+    hsnCode: '85076000',
+    gstRateBps: 1800,
+    variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000, stockQty: 10 }],
+  };
+  await post('/v1/wholesaler/products', shop.token, draft, 403);
+  const product = await post('/v1/wholesaler/products', near.token, draft, 201);
   const variantId = product.variants[0].id as string;
-  expect((await get('/v1/products', shop.token)).items).toHaveLength(0);
+  expect((await get('/v1/shops', shop.token)).items).toHaveLength(0);
+  expect((await get('/v1/admin/attention', admin)).pendingProducts).toBe(1);
+  await call('PATCH', `/v1/admin/products/${product.id}`, admin, 200, { description: 'Checked by us' });
   await post(`/v1/admin/products/${product.id}/publish`, admin);
-  const offer = (who: { token: string }, supplyPricePaise: number) =>
-    call('PUT', `/v1/wholesaler/catalog/variants/${variantId}/offer`, who.token, 200, { supplyPricePaise, stockQty: 10 });
-  await offer(near, 80_000);
-  await offer(far, 70_000);
+  expect((await get('/v1/shops', shop.token)).items).toMatchObject([{ id: near.id, name: 'Near Store', productCount: 1 }]);
   const stock = async () => (await get(`/v1/products/${product.id}`, shop.token)).variants[0].stockQty as number;
+  expect(await stock()).toBe(10);
+
+  // More stock waits for the admin.
+  await call('PATCH', `/v1/wholesaler/products/variants/${variantId}`, near.token, 200, { stockQty: 20 });
+  expect(await stock()).toBe(10);
+  const { items: changes } = await get('/v1/admin/stock-changes', admin);
+  await post(`/v1/admin/stock-changes/${changes[0].id}/approve`, admin);
   expect(await stock()).toBe(20);
 
   const address = await post(
@@ -118,7 +130,7 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
     await step(loser, 'out-for-delivery');
     await step(loser, 'arriving');
     const seen = await asShop(id);
-    expect(seen).toMatchObject({ status: 'out_for_delivery', arriving: true, wholesaler: null });
+    expect(seen).toMatchObject({ status: 'out_for_delivery', arriving: true, wholesaler: { businessName: 'Near Store' } });
     expect((await get(`/v1/delivery/orders/${id}`, loser.token)).deliveryOtp).toBeNull();
 
     const wrong = seen.deliveryOtp === '0000' ? '1111' : '0000';
@@ -128,21 +140,20 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
     return loser;
   }
 
-  // ------------------------------------------------------------ a normal order, handed back once
+  // ------------------------------------------------------------ rejected once, then ordered again
+  await addToCart(2);
+  const refused = await order('journey-refused');
+  expect(await stock()).toBe(18);
+  await post(`/v1/wholesaler/orders/${refused.id}/reject`, far.token, { reason: 'Not mine' }, 404);
+  await post(`/v1/wholesaler/orders/${refused.id}/reject`, near.token, { reason: 'Damaged' });
+  expect(await stock()).toBe(20);
   await addToCart(2);
   const normal = await order('journey-normal');
-  await get(`/v1/wholesaler/orders/${normal.id}`, near.token, 404); // nobody sees it before the admin sends it
-  await post(`/v1/admin/orders/${normal.id}/forward`, admin, { wholesalerId: far.id });
-  expect(await stock()).toBe(18);
-  await post(`/v1/wholesaler/orders/${normal.id}/reject`, near.token, { reason: 'Not mine' }, 404);
-  await post(`/v1/wholesaler/orders/${normal.id}/reject`, far.token, { reason: 'Damaged' });
-  expect(await stock()).toBe(20);
-  await post(`/v1/admin/orders/${normal.id}/forward`, admin, { wholesalerId: near.id });
   const firstRider = await fulfil(normal.id, near);
   const done = await asShop(normal.id);
   expect(done).toMatchObject({ status: 'delivered', paymentMethod: 'normal', payLater: null, arriving: false });
-  expect(JSON.stringify(done)).not.toMatch(/Near Store|Far Store|Damaged/);
   expect((await get('/v1/delivery/earnings', firstRider.token)).unpaidPaise).toBe(3_000);
+  await post(`/v1/wholesaler/orders/${normal.id}/settled`, near.token);
 
   // ------------------------------------------------------------ a Pay Later order
   await addToCart(1);
@@ -150,7 +161,7 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
   const tryOrder = (key: string, want: number) => post('/v1/orders', shop.token, { addressId: address.id, idempotencyKey: key, ...payLater }, want);
   expect((await tryOrder('journey-no-account', 409)).code).toBe('PAY_LATER_UNAVAILABLE');
   await post('/v1/admin/pay-later/accounts', admin, { retailerId: shop.id, wholesalerId: near.id, creditLimitPaise: 150_000, dueDays: 15 }, 201);
-  expect(await get('/v1/pay-later/quote', shop.token)).toEqual({ allowed: true, dueDays: 15, reason: null });
+  expect(await get(`/v1/pay-later/quote?shopId=${near.id}`, shop.token)).toEqual({ allowed: true, dueDays: 15, reason: null });
   const credit = await order('journey-credit', payLater);
   await addToCart(1);
   expect((await tryOrder('journey-over-limit', 409)).code).toBe('PAY_LATER_LIMIT');
@@ -158,8 +169,6 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
   // Cancelling frees the credit and the order can be placed again.
   await post(`/v1/orders/${credit.id}/cancel`, shop.token, { reason: 'Wrong item' });
   const bill = await order('journey-credit-again', payLater);
-  expect((await post(`/v1/admin/orders/${bill.id}/forward`, admin, { wholesalerId: far.id }, 409)).code).toBe('PAY_LATER_NOT_LINKED');
-  await post(`/v1/admin/orders/${bill.id}/forward`, admin, { wholesalerId: near.id });
   const pay = (amountPaise: number, idempotencyKey: string, want = 201) =>
     post(`/v1/admin/pay-later/bills/${bill.id}/payments`, admin, { amountPaise, method: 'upi', idempotencyKey }, want);
   expect((await pay(100, 'journey-too-early', 409)).code).toBe('NOT_DELIVERED');
@@ -180,10 +189,10 @@ it('runs the whole business from sign-up to the last payment', { timeout: 60_000
   expect((await pay(bill.totalPaise - 1_000, 'journey-the-rest')).state).toBe('paid');
 
   // ------------------------------------------------------------ the money adds up
-  // Two units plus one, at the 800-rupee supply price. How the retailer paid makes no difference.
-  const { balance } = await get('/v1/wholesaler/finance', near.token);
-  expect(balance).toMatchObject({ deliveredOrders: 2, balancePaise: 3 * 80_000 });
-  expect((await get('/v1/wholesaler/finance', far.token)).balance?.balancePaise ?? 0).toBe(0);
+  // Goods for 3,000 units: 5% commission plus two delivery fees of 40. How it was settled makes no difference.
+  const { balance, toReceive } = await get('/v1/wholesaler/finance', near.token);
+  expect(balance).toMatchObject({ deliveredOrders: 2, commissionDuePaise: 15_000 + 2 * 4_000 });
+  expect(toReceive).toEqual([]);
   expect(await stock()).toBe(17);
   // Two deliveries, each paid once, whichever rider made them.
   const earned = await Promise.all([rider, rider2].map((r) => get('/v1/delivery/earnings', r.token)));

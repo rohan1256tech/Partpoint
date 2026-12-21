@@ -85,8 +85,8 @@ private fun SignedOutFlow(notice: String?) {
             androidx.compose.foundation.layout.Column {
                 SignedOutNotice(notice)
                 LoginScreen(
-                    appTitle = "Sakshay Connect",
-                    tagline = "Mobile spare parts and accessories at wholesale prices, delivered to your shop.",
+                    appTitle = `in`.partpoint.core.ui.Brand.NAME,
+                    tagline = "Mobile parts and accessories straight from wholesaler shops, delivered to yours.",
                     onCreateAccount = { nav.navigate(Signup()) { launchSingleTop = true } },
                 )
             }

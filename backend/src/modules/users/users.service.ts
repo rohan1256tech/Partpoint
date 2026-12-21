@@ -158,6 +158,12 @@ export class UsersService {
     return password;
   }
 
+  /** The wholesaler is standing in their shop: riders are sent to this point. */
+  async setShopLocation(userId: string, at: { latitude: number; longitude: number }): Promise<UserWithProfile> {
+    await this.db.update(wholesalerProfiles).set(at).where(eq(wholesalerProfiles.userId, userId));
+    return this.getWithProfile(userId);
+  }
+
   private async profile(userId: string, role: Role): Promise<Record<string, unknown> | null> {
     const pick = async <T extends Record<string, unknown>>(rows: Promise<T[]>) => {
       const [row] = await rows;
@@ -278,7 +284,7 @@ export class UsersService {
     if (next === 'approved') {
       this.notifications.notifyUsers([userId], {
         title: 'Account approved',
-        body: 'Your Sakshay Connect account is approved. You can start using the app now.',
+        body: 'Your Rabzo account is approved. You can start using the app now.',
         data: { type: 'account', status: 'approved' },
       });
     }

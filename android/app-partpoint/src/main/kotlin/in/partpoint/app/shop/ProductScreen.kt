@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Receipt
@@ -82,7 +84,7 @@ import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.date
-import `in`.partpoint.core.ui.rupees
+import `in`.partpoint.core.ui.units
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -118,8 +120,9 @@ class ProductViewModel @Inject constructor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProductScreen(onBack: () -> Unit, onOpenCart: () -> Unit, vm: ProductViewModel = hiltViewModel()) {
+fun ProductScreen(onBack: () -> Unit, onOpenCart: () -> Unit, onShop: (String) -> Unit, vm: ProductViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 30_000) { vm.reload() }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -156,7 +159,7 @@ fun ProductScreen(onBack: () -> Unit, onOpenCart: () -> Unit, vm: ProductViewMod
         when (val s = state) {
             Load.Loading -> LoadingScreen()
             is Load.Failed -> ErrorState(s.message) { vm.reload() }
-            is Load.Ready -> ProductBody(s.data, vm, Modifier.padding(padding), snackbar, onOpenCart)
+            is Load.Ready -> ProductBody(s.data, vm, Modifier.padding(padding), snackbar, onOpenCart, onShop)
         }
     }
 }
@@ -168,6 +171,7 @@ private fun ProductBody(
     modifier: Modifier,
     snackbar: SnackbarHostState,
     onOpenCart: () -> Unit,
+    onShop: (String) -> Unit,
 ) {
     val p = page.product
     val variants = p.variants.filter { it.isActive }
@@ -198,7 +202,15 @@ private fun ProductBody(
                 }
                 if (selected != null) {
                     PriceLine(selected.unitPriceAt(qty), selected.mrpPaise, large = true)
-                    Text("Price includes GST (${p.gstRateBps / 100}%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Rate includes GST (${p.gstRateBps / 100}%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                p.shop?.let { shop ->
+                    SectionCard(modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Visit the shop") { onShop(shop.id) }) {
+                        `in`.partpoint.core.ui.InfoRow(Icons.Outlined.Storefront, "Sold by", shop.name, detail = shop.city.ifBlank { null }) {
+                            Text("Visit shop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
 
                 if (variants.size > 1) {
@@ -208,7 +220,7 @@ private fun ProductBody(
                             FilterChip(
                                 selected = v.id == selectedId,
                                 onClick = { selectedId = v.id },
-                                label = { Text("${v.name} · ${rupees(v.pricePaise)}") },
+                                label = { Text("${v.name} · ${units(v.pricePaise)}") },
                                 enabled = v.stockQty > 0,
                             )
                         }
@@ -221,9 +233,9 @@ private fun ProductBody(
 
                 // Three promises, side by side, like the big marketplaces.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    TrustBadge(Icons.Outlined.Verified, "Checked before dispatch", Modifier.weight(1f))
+                    TrustBadge(Icons.Outlined.Verified, "Packed by the shop", Modifier.weight(1f))
                     TrustBadge(Icons.Outlined.Receipt, "GST invoice included", Modifier.weight(1f))
-                    TrustBadge(Icons.Outlined.LocalShipping, "Delivered by Sakshay Connect", Modifier.weight(1f))
+                    TrustBadge(Icons.Outlined.LocalShipping, "Delivered by Rabzo riders", Modifier.weight(1f))
                 }
 
                 SectionCard(title = "Product details") {
@@ -253,7 +265,7 @@ private fun ProductBody(
                             if (i > 0) CardDivider()
                             Row(verticalAlignment = Alignment.Top) {
                                 // Initial in a circle, like an avatar.
-                                Surface(shape = androidx.compose.foundation.shape.CircleShape, color = BrandColors.YellowSoft, modifier = Modifier.size(36.dp)) {
+                                Surface(shape = androidx.compose.foundation.shape.CircleShape, color = BrandColors.OrangeSoft, modifier = Modifier.size(36.dp)) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(r.reviewerName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = BrandColors.Ink)
                                     }
@@ -305,8 +317,8 @@ private fun ProductBody(
                             when {
                                 selected.stockQty <= 0 -> "Out of stock"
                                 inCart > 0 && qty == inCart -> "In cart"
-                                inCart > 0 -> "Update cart · ${rupees(selected.unitPriceAt(qty) * qty)}"
-                                else -> "Add · ${rupees(selected.unitPriceAt(qty) * qty)}"
+                                inCart > 0 -> "Update cart · ${units(selected.unitPriceAt(qty) * qty)}"
+                                else -> "Add · ${units(selected.unitPriceAt(qty) * qty)}"
                             },
                         )
                     }
@@ -347,7 +359,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
     val tiers = listOf(v.minOrderQty to v.pricePaise) + v.slabs.sortedBy { it.minQty }.map { it.minQty to it.pricePaise }
     val reached = tiers.lastOrNull { qty >= it.first }?.first
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-        Text("Buy more, pay less", style = MaterialTheme.typography.titleSmall)
+        Text("Buy more, lower rate", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tiers.forEach { (minQty, price) ->
                 val active = minQty == reached
@@ -358,7 +370,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(rupees(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(units(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("$minQty+ pcs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

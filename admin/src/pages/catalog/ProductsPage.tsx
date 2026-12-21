@@ -5,26 +5,26 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api/client';
-import type { Category, Page, ProductStatus, ProductSummary, PublicUser } from '../../api/types';
+import type { Category, Page, ProductStatus, ProductSummary, UserListItem } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { Thumb } from '../../components/Thumb';
-import { count, humanize, rupees } from '../../lib/format';
+import { count, humanize, units } from '../../lib/format';
 import { rowLink } from '../../lib/rowLink';
 import { ProductEditor } from './ProductEditor';
 
-const STATUS_COLOR: Record<ProductStatus, string> = { draft: 'gray', active: 'green', hidden: 'yellow', blocked: 'red' };
+const STATUS_COLOR: Record<ProductStatus, string> = { draft: 'gray', pending: 'orange', active: 'green', hidden: 'yellow', blocked: 'red' };
 
 export function ProductStatusBadge({ status }: { status: ProductStatus }) {
   return (
     <Badge variant="light" color={STATUS_COLOR[status]}>
-      {status === 'active' ? 'Live' : humanize(status)}
+      {status === 'active' ? 'Live' : status === 'pending' ? 'To approve' : status === 'blocked' ? 'Not approved' : humanize(status)}
     </Badge>
   );
 }
 
 /**
- * Sakshay Connect's catalog. The admin creates products and sets what retailers pay; wholesalers add
- * their stock and supply price to each variant from the Sakshay Connect app.
+ * Every product in every shop. Wholesalers add their own from the app and the admin checks, corrects
+ * and publishes them; the admin can also add one to a shop.
  */
 export function ProductsPage() {
   const [params, setParams] = useSearchParams();
@@ -38,7 +38,7 @@ export function ProductsPage() {
 
   const wholesalers = useQuery({
     queryKey: ['wholesalers', 'approved'],
-    queryFn: () => api.get<Page<PublicUser>>('/v1/admin/users', { role: 'wholesaler', limit: 100 }),
+    queryFn: () => api.get<Page<UserListItem>>('/v1/admin/users', { role: 'wholesaler', limit: 100 }),
   });
   const categories = useQuery({
     queryKey: ['admin-categories'],
@@ -88,9 +88,11 @@ export function ProductsPage() {
           onChange={(v) => set('status', v)}
           data={[
             { value: 'all', label: 'All' },
+            { value: 'pending', label: 'To approve' },
             { value: 'active', label: 'Live' },
             { value: 'draft', label: 'Draft' },
             { value: 'hidden', label: 'Hidden' },
+            { value: 'blocked', label: 'Not approved' },
           ]}
         />
         <Select
@@ -104,14 +106,14 @@ export function ProductsPage() {
           aria-label="Category"
         />
         <Select
-          placeholder="Any supplier"
+          placeholder="All shops"
           clearable
           searchable
           value={wholesalerId || null}
           onChange={(v) => set('wholesalerId', v ?? '')}
-          data={(wholesalers.data?.items ?? []).map((w) => ({ value: w.id, label: w.name }))}
+          data={(wholesalers.data?.items ?? []).map((w) => ({ value: w.id, label: w.businessName ?? w.name }))}
           w={220}
-          aria-label="Supplied by"
+          aria-label="Shop"
         />
         <TextInput placeholder="Search name, part no. or brand" value={q} onChange={(e) => setQ(e.currentTarget.value)} w={260} aria-label="Search" />
         <Checkbox label="Out of stock" checked={outOfStock} onChange={(e) => set('stock', e.currentTarget.checked ? 'out' : '')} mb={8} />
@@ -122,17 +124,17 @@ export function ProductsPage() {
         <Loader />
       ) : products.length === 0 ? (
         <EmptyState icon={IconPackage} title="No products match">
-          Create products with “New product”; wholesalers then add their stock in the Sakshay Connect app.
+          Wholesalers add products to their shops in the Rabzo app; new ones wait here for your approval.
         </EmptyState>
       ) : (
         <Table highlightOnHover verticalSpacing="xs">
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Product</Table.Th>
+              <Table.Th>Shop</Table.Th>
               <Table.Th>Category</Table.Th>
-              <Table.Th ta="right">Price from</Table.Th>
+              <Table.Th ta="right">Rate from</Table.Th>
               <Table.Th ta="right">In stock</Table.Th>
-              <Table.Th ta="right">Suppliers</Table.Th>
               <Table.Th>Status</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -152,16 +154,23 @@ export function ProductsPage() {
                     </div>
                   </Group>
                 </Table.Td>
+                <Table.Td c={p.shop ? undefined : 'red'}>
+                  <Text size="sm">{p.shop?.name ?? 'No shop'}</Text>
+                </Table.Td>
                 <Table.Td>
                   <Text size="sm">{p.categoryName}</Text>
                 </Table.Td>
-                <Table.Td ta="right">{p.minPricePaise !== null ? rupees(p.minPricePaise) : '—'}</Table.Td>
+                <Table.Td ta="right">{p.minPricePaise !== null ? units(p.minPricePaise) : '—'}</Table.Td>
                 <Table.Td ta="right" c={p.totalStock === 0 ? 'red' : undefined}>
                   {p.totalStock === 0 ? 'Out of stock' : count(p.totalStock)}
                 </Table.Td>
-                <Table.Td ta="right">{count(p.supplierCount ?? 0)}</Table.Td>
                 <Table.Td>
                   <ProductStatusBadge status={p.status} />
+                  {p.pendingChanges > 0 && (
+                    <Badge size="xs" variant="dot" color="teal" ml={6}>
+                      Update waiting
+                    </Badge>
+                  )}
                 </Table.Td>
               </Table.Tr>
             ))}

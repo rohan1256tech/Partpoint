@@ -27,6 +27,7 @@ import { adminReportRoutes, ReportsService, wholesalerReportRoutes } from './mod
 import { adminReviewRoutes, reviewRoutes, ReviewsService } from './modules/reviews/reviews.js';
 import { adminCatalogRoutes, catalogRoutes, wholesalerProductRoutes } from './modules/catalog/catalog.routes.js';
 import { ProductsService } from './modules/catalog/products.service.js';
+import { ShopsService } from './modules/catalog/shops.service.js';
 import { TaxonomyService } from './modules/catalog/taxonomy.service.js';
 import { addressRoutes, AddressesService } from './modules/addresses/addresses.js';
 import { CartService } from './modules/orders/cart.service.js';
@@ -52,6 +53,12 @@ import { healthRoutes, type HealthChecks } from './modules/health/health.routes.
 import { adminUserRoutes, meRoutes } from './modules/users/users.routes.js';
 import { UsersService } from './modules/users/users.service.js';
 import { createAuthGuard } from './plugins/auth.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    delivery: DeliveryService;
+  }
+}
 
 export interface AppDeps {
   env: Env;
@@ -147,7 +154,8 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   const authenticate = createAuthGuard(db, signer);
   const images = storage ?? createStorage(env);
   const catalog = {
-    products: new ProductsService(db, images),
+    products: new ProductsService(db, images, notifications),
+    shops: new ShopsService(db, images),
     taxonomy: new TaxonomyService(db, images),
     storage: images,
     authenticate,
@@ -169,7 +177,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
     authenticate,
   });
   await app.register(catalogRoutes, { prefix: '/v1', ...catalog });
-  await app.register(wholesalerProductRoutes, { prefix: '/v1/wholesaler/catalog', ...catalog });
+  await app.register(wholesalerProductRoutes, { prefix: '/v1/wholesaler/products', ...catalog });
   await app.register(adminCatalogRoutes, { prefix: '/v1/admin', ...catalog });
 
   const settings = new SettingsService(db);
@@ -200,6 +208,7 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
     notifications,
     authenticate,
   };
+  app.decorate('delivery', fleet.delivery);
   await app.register(deliveryRoutes, { prefix: '/v1/delivery', ...fleet });
   await app.register(adminDeliveryRoutes, { prefix: '/v1/admin', ...fleet });
   await app.register(pushTokenRoutes, { prefix: '/v1/me', ...fleet });

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.network.apiCall
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,8 +27,11 @@ abstract class LoadingViewModel<T> : ViewModel() {
 
     protected abstract suspend fun fetch(): T
 
+    private var loading: Job? = null
+
     fun reload(pullToRefresh: Boolean = false) {
-        viewModelScope.launch {
+        loading?.cancel() // the newest request wins, e.g. while typing a search
+        loading = viewModelScope.launch {
             if (pullToRefresh) _refreshing.value = true else if (_state.value !is Load.Ready) _state.value = Load.Loading
             try {
                 _state.value = Load.Ready(apiCall { fetch() })
@@ -40,5 +44,9 @@ abstract class LoadingViewModel<T> : ViewModel() {
         }
     }
 
-    protected fun update(transform: (T) -> T) = _state.update { s -> if (s is Load.Ready) Load.Ready(transform(s.data)) else s }
+    /** Shows a result the screen already has. A reload still on its way is older than it, so that one is dropped. */
+    protected fun update(transform: (T) -> T) {
+        if (_state.value is Load.Ready) loading?.cancel()
+        _state.update { s -> if (s is Load.Ready) Load.Ready(transform(s.data)) else s }
+    }
 }

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orders } from '../src/db/schema.js';
 import { deliveryOtp } from '../src/modules/orders/delivery-otp.js';
-import { api, catalogProduct, createTestApp, forward, resetDb, signIn, supply, testEnv, type TestContext } from './helpers.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, testEnv, type TestContext } from './helpers.js';
 
 let t: TestContext;
 let http: ReturnType<typeof api>;
@@ -31,11 +31,11 @@ beforeEach(async () => {
   rider = await signIn(t, 'delivery');
   const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Batteries' })).json().id;
   const { variantId } = await catalogProduct(http, admin, {
+    wholesalerId: wholesaler.id,
     categoryId,
     name: 'Battery',
-    variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000 }],
+    variants: [{ name: 'Std', mrpPaise: 200_000, pricePaise: 100_000, stockQty: 10 }],
   });
-  await supply(http, wholesaler.token, variantId, 80_000, 10);
   const address = await http.post('/v1/me/addresses', retailer.token, {
     contactName: 'Ravi',
     contactPhone: '9876543210',
@@ -47,7 +47,6 @@ beforeEach(async () => {
   await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 1 });
   const placed = await http.post('/v1/orders', retailer.token, { addressId: address.json().id, idempotencyKey: 'arriving-test' });
   orderId = placed.json().orders[0].id;
-  await forward(http, admin, orderId, wholesaler.id);
   for (const action of ['accept', 'pack']) {
     const res = await http.post(`/v1/wholesaler/orders/${orderId}/${action}`, wholesaler.token);
     expect(res.statusCode, res.body).toBe(200);
@@ -88,9 +87,9 @@ describe('"I\'m almost there"', () => {
     const [to, message] = alerts()[0] as NonNullable<ReturnType<typeof alerts>[0]>;
     expect(to).toEqual([retailer.id]);
     expect(message.data).toMatchObject({ orderId });
-    expect(message.body).toContain('any payment you agreed');
+    expect(message.body).toContain('There is nothing to give the rider');
     // The code must never appear on a locked screen. (The order number may contain the same digits.)
-    expect(message.body.replace(/SC-\d+-\d+/, '')).not.toContain(deliveryOtp(testEnv().OTP_SECRET, orderId));
+    expect(message.body.replace(/RZ-\d+-\d+/, '')).not.toContain(deliveryOtp(testEnv().OTP_SECRET, orderId));
   });
 
   it('cannot be used by anyone except the order’s own rider', async () => {

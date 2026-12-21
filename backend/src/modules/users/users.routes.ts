@@ -19,6 +19,13 @@ export const meRoutes: FastifyPluginAsync<Deps> = async (app, { users, authentic
     // Until this login is approved, show only the name.
     return loginPending ? { ...me, status: 'pending', phone: null, email: null, profile: null, loginPending } : { ...me, loginPending };
   });
+
+  app.put('/me/shop-location', { preHandler: authenticate({ roles: ['wholesaler'] }) }, async (req) =>
+    users.setShopLocation(
+      currentUser(req).id,
+      parse(z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }), req.body),
+    ),
+  );
 };
 
 const idParams = z.object({ id: z.uuid() });

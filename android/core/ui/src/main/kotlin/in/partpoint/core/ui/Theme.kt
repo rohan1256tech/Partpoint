@@ -16,13 +16,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Sakshay Connect brand: signal yellow on near-black, as in the client's artwork. Yellow is for
- * calls to action and highlights; text stays black (light) or white (dark) so it is always
- * readable. Change these in one place if the identity changes.
+ * Rabzo brand: speed orange on near-black, as in the logo. Orange is for calls to action and
+ * highlights; text on it stays black so it is always readable. Change these in one place if the
+ * identity changes.
  */
 object BrandColors {
-    val Yellow = Color(0xFFFFC51A)
-    val YellowSoft = Color(0xFFFFF0BF)
+    val Orange = Color(0xFFFF7A00)
+    val OrangeSoft = Color(0xFFFFE8D1)
+    /** Top of the logo's gradient. */
+    val Amberglow = Color(0xFFFFB300)
     val Ink = Color(0xFF111114)
     val Charcoal = Color(0xFF26272D)
     /** Stock, savings, success. */
@@ -47,7 +49,7 @@ val CategoryHues: List<Pair<Color, Color>> = listOf(
     Color(0xFFE3F5F7) to Color(0xFF0E7C86),
 )
 
-// Neutral, premium surfaces; yellow is kept for calls to action, the logo and small highlights.
+// Neutral, premium surfaces; orange is kept for calls to action, the logo and small highlights.
 private val Light = lightColorScheme(
     primary = BrandColors.Ink,
     onPrimary = Color.White,
@@ -57,10 +59,10 @@ private val Light = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFEDEEF1),
     onSecondaryContainer = BrandColors.Ink,
-    tertiary = Color(0xFF9A5B00),
+    tertiary = Color(0xFFA84700),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFF4D6),
-    onTertiaryContainer = Color(0xFF3D2600),
+    tertiaryContainer = Color(0xFFFFEBD8),
+    onTertiaryContainer = Color(0xFF3D1C00),
     error = Color(0xFFC0262D),
     errorContainer = Color(0xFFFDE7E7),
     onErrorContainer = Color(0xFF5F1014),
@@ -80,7 +82,7 @@ private val Light = lightColorScheme(
 )
 
 private val Dark = darkColorScheme(
-    primary = BrandColors.Yellow,
+    primary = BrandColors.Orange,
     onPrimary = BrandColors.Ink,
     primaryContainer = Color(0xFF26272C),
     onPrimaryContainer = Color(0xFFF2F2F4),
@@ -88,10 +90,10 @@ private val Dark = darkColorScheme(
     onSecondary = Color(0xFF05301C),
     secondaryContainer = Color(0xFF26272C),
     onSecondaryContainer = Color(0xFFF2F2F4),
-    tertiary = Color(0xFFFCD34D),
+    tertiary = Color(0xFFFFB37A),
     onTertiary = Color(0xFF3D2600),
-    tertiaryContainer = Color(0xFF3A2E12),
-    onTertiaryContainer = Color(0xFFFFF0C2),
+    tertiaryContainer = Color(0xFF3D2410),
+    onTertiaryContainer = Color(0xFFFFE2C7),
     error = Color(0xFFFF8A8F),
     errorContainer = Color(0xFF5C1A1E),
     onErrorContainer = Color(0xFFFDE3E3),

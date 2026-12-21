@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,7 +95,7 @@ class MainActivity : ComponentActivity() {
 private fun Root(vm: SessionViewModel = hiltViewModel()) {
     val session by vm.session.collectAsStateWithLifecycle()
     when (val s = session) {
-        Session.Loading -> `in`.partpoint.core.ui.BrandSplash("Deliver orders. Earn on every drop.")
+        Session.Loading -> `in`.partpoint.core.ui.BrandSplash(`in`.partpoint.core.ui.Brand.TAGLINE)
         is Session.SignedOut -> SignedOutFlow(s.notice)
         is Session.Active -> if (s.me.isApproved) RiderApp(s.me) else PendingApprovalScreen(s.me)
     }
@@ -105,8 +109,8 @@ private fun SignedOutFlow(notice: String?) {
             Column {
                 SignedOutNotice(notice)
                 LoginScreen(
-                    appTitle = "Sakshay Connect Delivery",
-                    tagline = "Deliver mobile parts and accessories to shops near you, and earn on every drop.",
+                    appTitle = `in`.partpoint.core.ui.Brand.DELIVERY_APP,
+                    tagline = "Pick up mobile parts from wholesalers and deliver them to shops near you.",
                     onCreateAccount = { nav.navigate(Signup) { launchSingleTop = true } },
                 )
             }
@@ -114,6 +118,14 @@ private fun SignedOutFlow(notice: String?) {
         composable<Signup> { RiderSignupScreen(onBack = { nav.popBackStack() }) }
     }
 }
+
+private val VEHICLES = listOf("Bike", "Scooter", "Electric scooter", "Auto", "Van")
+
+// The same check as the server: state plates (MH12AB1234) and Bharat series (22BH1234AA).
+private val VEHICLE_NUMBER = Regex("([A-Z]{2}\\d{1,2}[A-Z]{0,3}\\d{4}|\\d{2}BH\\d{4}[A-Z]{1,2})")
+
+fun cleanVehicleNumber(typed: String) = typed.uppercase().replace(Regex("[\\s-]"), "")
+fun isVehicleNumber(typed: String) = VEHICLE_NUMBER.matches(cleanVehicleNumber(typed))
 
 @HiltViewModel
 class RiderSignupViewModel @Inject constructor(val auth: AuthRepository) : ViewModel()
@@ -141,17 +153,21 @@ private fun RiderSignupScreen(onBack: () -> Unit, vm: RiderSignupViewModel = hil
         OutlinedTextField(name, { name = it }, label = { Text("Your name") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.fillMaxWidth())
         FormSection("Your vehicle")
-        OutlinedTextField(vehicleType, { vehicleType = it.take(30) }, label = { Text("Vehicle (e.g. bike, scooter)") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(vehicleNumber, { vehicleNumber = it.uppercase().take(15) }, label = { Text("Vehicle number (optional)") }, singleLine = true,
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VEHICLES.forEach { v -> FilterChip(selected = vehicleType == v, onClick = { vehicleType = v }, label = { Text(v) }) }
+        }
+        val numberWrong = vehicleNumber.isNotEmpty() && !isVehicleNumber(vehicleNumber)
+        OutlinedTextField(vehicleNumber, { vehicleNumber = it.uppercase().take(15) }, label = { Text("Vehicle number") }, singleLine = true,
+            isError = numberWrong,
+            supportingText = { Text(if (numberWrong) "Enter it as on the number plate, like MH12AB1234" else "Compulsory, as on the number plate") },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters), modifier = Modifier.fillMaxWidth())
         Text(
             "Your phone number is shared with the shop and the wholesaler of each order you deliver, so they can reach you.",
             style = MaterialTheme.typography.bodySmall,
         )
-        ConsentText(prefix = "By joining you agree to the Sakshay Connect ")
+        ConsentText(prefix = "By joining you agree to the Rabzo ")
         ErrorText(error)
-        PrimaryButton("Join", enabled = name.isNotBlank() && credentialsValid(phone, username, password), loading = busy, onClick = {
+        PrimaryButton("Join", enabled = name.isNotBlank() && vehicleType.isNotEmpty() && isVehicleNumber(vehicleNumber) && credentialsValid(phone, username, password), loading = busy, onClick = {
             scope.launch {
                 busy = true
                 error = null
@@ -161,7 +177,7 @@ private fun RiderSignupScreen(onBack: () -> Unit, vm: RiderSignupViewModel = hil
                         username,
                         password,
                         name.trim(),
-                        SignupProfile.Delivery(vehicleType.trim().ifEmpty { null }, vehicleNumber.trim().ifEmpty { null }),
+                        SignupProfile.Delivery(vehicleType, cleanVehicleNumber(vehicleNumber)),
                     )
                 } catch (e: ApiException) {
                     error = e.message

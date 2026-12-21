@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { pushTokens } from '../src/db/schema.js';
+import { orders, pushTokens } from '../src/db/schema.js';
 import { deliveryOtp } from '../src/modules/orders/delivery-otp.js';
-import { api, catalogProduct, createTestApp, forward, resetDb, signIn, supply, testEnv, type TestContext } from './helpers.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, testEnv, type TestContext } from './helpers.js';
 
 describe('delivery OTP', () => {
   it('is a stable 4-digit code per order', () => {
@@ -35,12 +35,12 @@ beforeEach(async () => {
   const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Chargers' })).json().id;
   variantId = (
     await catalogProduct(http, admin, {
+      wholesalerId: wholesaler.id,
       categoryId,
       name: '20W USB-C Fast Charger',
-      variants: [{ name: 'White', mrpPaise: 45_000, pricePaise: 38_000 }],
+      variants: [{ name: 'White', mrpPaise: 45_000, pricePaise: 38_000, stockQty: 100 }],
     })
   ).variantId;
-  await supply(http, wholesaler.token, variantId, 34_000, 100);
   addressId = (
     await http.post('/v1/me/addresses', retailer.token, {
       contactName: 'Ravi',
@@ -61,7 +61,6 @@ async function packedOrder(): Promise<string> {
   await http.put(`/v1/cart/items/${variantId}`, retailer.token, { qty: 2 });
   const id = (await http.post('/v1/orders', retailer.token, { addressId, idempotencyKey: `k-${Math.random()}` })).json()
     .orders[0].id;
-  await forward(http, admin, id, wholesaler.id);
   await http.post(`/v1/wholesaler/orders/${id}/accept`, wholesaler.token);
   await http.post(`/v1/wholesaler/orders/${id}/pack`, wholesaler.token);
   return id;
@@ -203,9 +202,9 @@ describe('open jobs (first rider to take it gets it)', () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
     const id = await packedOrder();
     await t.pushes();
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · Earn ₹30']);
-    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · Earn ₹30']);
-    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · Earn ₹30')?.message;
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 30 units']);
+    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · 30 units']);
+    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · 30 units')?.message;
     expect(offer?.data).toMatchObject({ type: 'job', orderId: id, earningPaise: '3000', dropCity: 'Nashik', itemCount: '1' });
     expect(offer?.ttlSeconds).toBe(600);
     // Areas only in the popup: no street address or phone numbers.
@@ -214,8 +213,9 @@ describe('open jobs (first rider to take it gets it)', () => {
     const jobs = (await http.get('/v1/delivery/jobs', other.token)).json().items;
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ id, itemCount: 1, earningPaise: 3_000, drop: { city: 'Nashik', pincode: '422001' } });
-    // Only areas before the job is taken: no street address or phone numbers.
-    expect(JSON.stringify(jobs[0])).not.toMatch(/Gandhi Market|9876543210/);
+    // Both addresses, so the rider can judge the trip; names and phones only once taken.
+    expect(jobs[0]).toMatchObject({ pickup: { addressLine: '1 Market Road' }, drop: { line1: 'Shop 4, Gandhi Market' }, collectPaise: null });
+    expect(JSON.stringify(jobs[0])).not.toMatch(/Ravi|9876543210/);
 
     const results = await Promise.all([
       http.post(`/v1/delivery/jobs/${id}/take`, rider.token),
@@ -253,6 +253,73 @@ describe('open jobs (first rider to take it gets it)', () => {
   });
 });
 
+describe('when nobody takes a packed order', () => {
+  const back = (id: string, minutes: number) =>
+    t.db
+      .update(orders)
+      .set({ packedAt: new Date(Date.now() - minutes * 60_000), lastOfferedAt: new Date(Date.now() - minutes * 60_000) })
+      .where(eq(orders.id, id));
+  const attention = async () => (await http.get('/v1/admin/attention', admin)).json().orders;
+
+  it('rings the riders again, then asks the admin, who can still assign anyone online', async () => {
+    await http.put('/v1/me/push-token', rider.token, { token: 'rider-device-token-0000000001' });
+    const id = await packedOrder();
+    await t.pushes();
+    expect(await t.app.delivery.sweep()).toEqual({ reoffered: 0, escalated: 0 }); // too soon
+    await back(id, 3);
+    const both = await Promise.all([t.app.delivery.sweep(), t.app.delivery.sweep()]); // two API processes
+    expect(both.reduce((n, r) => n + r.reoffered, 0)).toBe(1);
+    await t.pushes();
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery near you', 'New delivery near you']);
+    expect(await attention()).toEqual([]);
+
+    await back(id, 6); // past the 5-minute search
+    expect((await t.app.delivery.sweep()).escalated).toBe(1);
+    expect(await attention()).toMatchObject([{ id, kind: 'no_rider' }]);
+    expect((await http.get('/v1/admin/orders?status=packed', admin)).json().items[0].attention).toBe('no_rider');
+    await http.post(`/v1/admin/orders/${id}/assign`, admin, { deliveryPartnerId: rider.id });
+    expect(await attention()).toEqual([]);
+    // The chosen rider does not answer: the admin hears about it again, and can choose another.
+    await t.db.update(orders).set({ updatedAt: new Date(Date.now() - 6 * 60_000) }).where(eq(orders.id, id));
+    expect(await attention()).toMatchObject([{ id, kind: 'rider_waiting' }]);
+  });
+
+  it('tells the admin at once when no rider is online, and offers it to the first who comes online', async () => {
+    await http.patch('/v1/delivery/availability', rider.token, { isAvailable: false });
+    await http.put('/v1/me/push-token', rider.token, { token: 'rider-device-token-0000000001' });
+    const id = await packedOrder();
+    await t.pushes();
+    expect(await attention()).toMatchObject([{ id, kind: 'no_rider' }]);
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual([]);
+    await http.patch('/v1/delivery/availability', rider.token, { isAvailable: true });
+    await t.pushes();
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery near you']);
+  });
+
+  it('stops at 3 deliveries per rider, and offers the waiting order when one is finished', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const id = await packedOrder();
+      ids.push(id);
+      expect((await http.post(`/v1/delivery/jobs/${id}/take`, rider.token)).statusCode).toBe(200);
+    }
+    await http.put('/v1/me/push-token', rider.token, { token: 'rider-device-token-0000000001' });
+    const waiting = await packedOrder();
+    await t.pushes();
+    // The only rider is full: nobody rings, the admin knows.
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual([]);
+    expect(await attention()).toMatchObject([{ id: waiting, kind: 'no_rider' }]);
+    expect((await http.post(`/v1/delivery/jobs/${waiting}/take`, rider.token)).json().code).toBe('TOO_MANY_JOBS');
+
+    const first = ids[0] as string;
+    await http.post(`/v1/delivery/orders/${first}/pickup`, rider.token);
+    await http.post(`/v1/delivery/orders/${first}/deliver`, rider.token, { otp: deliveryOtp(otpSecret, first) });
+    await t.pushes();
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery near you']);
+    expect((await http.post(`/v1/delivery/jobs/${waiting}/take`, rider.token)).statusCode).toBe(200);
+  });
+});
+
 describe('push notifications', () => {
   it('tells each party about the order events that concern them', async () => {
     await http.put('/v1/me/push-token', retailer.token, { token: 'retailer-device-token-000001' });
@@ -264,12 +331,12 @@ describe('push notifications', () => {
     await t.pushes();
 
     expect(t.push.titlesFor('wholesaler-device-token-0001')).toEqual(['New order']);
-    expect(t.push.titlesFor('retailer-device-token-000001')).toEqual(['Order confirmed', 'Order packed']);
+    expect(t.push.titlesFor('retailer-device-token-000001')).toEqual(['Order accepted', 'Order packed']);
     expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery near you', 'New delivery']);
     const msg = t.push.sent.find((s) => s.message.title === 'New delivery')?.message;
     expect(msg?.data).toEqual({ type: 'order', orderId: id, status: 'assigned', orderNumber: expect.any(String) });
     // No personal data in pushes: just the order number.
-    expect(msg?.body).toMatch(/^SC-\d{8}-\d{6} is assigned to you$/);
+    expect(msg?.body).toMatch(/^RZ-\d{8}-\d{6} is assigned to you$/);
   });
 
   it('tells a user when their account is approved', async () => {

@@ -77,6 +77,7 @@ fun SignupScreen(
     var city by remember { mutableStateOf("") }
     var state by remember { mutableStateOf("") }
     var pincode by remember { mutableStateOf("") }
+    var located by remember { mutableStateOf<GeoPoint?>(null) }
     var consent by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -96,6 +97,8 @@ fun SignupScreen(
                 city = city.trim(),
                 state = state.trim(),
                 pincode = pincode.trim(),
+                latitude = located?.latitude,
+                longitude = located?.longitude,
             )
         } else {
             SignupProfile.Retailer(shopName = business.trim(), gstin = gstin.trim().uppercase().ifEmpty { null })
@@ -125,8 +128,8 @@ fun SignupScreen(
             )
             FormSection("I want to")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ChoiceCard("Buy parts", "Retail shop or repair centre", Icons.Outlined.Storefront, !wholesaler, { wholesaler = false }, Modifier.weight(1f))
-                ChoiceCard("Sell parts", "Wholesaler or distributor", Icons.Outlined.Warehouse, wholesaler, { wholesaler = true }, Modifier.weight(1f))
+                ChoiceCard("Order parts", "Retail shop or repair centre", Icons.Outlined.Storefront, !wholesaler, { wholesaler = false }, Modifier.weight(1f))
+                ChoiceCard("Supply parts", "Wholesaler or distributor", Icons.Outlined.Warehouse, wholesaler, { wholesaler = true }, Modifier.weight(1f))
             }
             FormSection("Sign-in details")
             CredentialFields(phone, { phone = it }, username, { username = it }, password, { password = it })
@@ -153,6 +156,7 @@ fun SignupScreen(
                     keyboard = KeyboardType.Number,
                     error = if (pincode.isEmpty() || PINCODE.matches(pincode)) null else "Enter the 6-digit PIN code",
                 )
+                ShopLocationField(located) { located = it }
             }
 
             Row(

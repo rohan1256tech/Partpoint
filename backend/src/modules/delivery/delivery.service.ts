@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, sql, sum } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, isNull, sql, sum } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { deliveryEarnings, deliveryProfiles, orderEvents, orders, users, wholesalerProfiles } from '../../db/schema.js';
 import type { AddressSnapshot } from '../addresses/addresses.js';
@@ -7,7 +7,9 @@ import { istBoundaries } from '../../lib/time.js';
 import { AppError, badRequest, conflict, notFound, tooManyRequests } from '../../lib/errors.js';
 import { checkDeliveryOtp, DELIVERY_OTP_MAX_ATTEMPTS } from '../orders/delivery-otp.js';
 import type { OrderStatus } from '../orders/orders.service.js';
-import type { NotificationService } from '../notifications/notifications.service.js';
+import { MAX_ACTIVE_JOBS, type NotificationService } from '../notifications/notifications.service.js';
+import { distanceKm } from '../../lib/geo.js';
+import { units } from '../../lib/units.js';
 import type { SettingsService } from '../settings/settings.service.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -23,17 +25,26 @@ export interface PartnerSummary {
 }
 
 /**
- * A packed order no rider has taken yet, as offered to every available rider. Only areas are
- * shown until a rider takes the job; then the full addresses and phones appear in the job.
+ * A packed order no rider has taken yet, with where to collect it and where to take it, so a rider
+ * can judge the trip. Names and phone numbers appear only once a rider takes the job.
  */
 export interface OpenJob {
   id: string;
   orderNumber: string;
   itemCount: number;
-  pickup: { businessName: string; city: string; pincode: string };
-  drop: { city: string; pincode: string };
+  pickup: { businessName: string; addressLine: string; city: string; pincode: string; latitude: number | null; longitude: number | null };
+  drop: { line1: string; line2: string | null; landmark: string | null; city: string; pincode: string; latitude: number | null; longitude: number | null };
+  distanceKm: number | null;
+  /** What the rider has to collect at the door for the shop, if anything. */
+  collectPaise: number | null;
   earningPaise: number;
   readySince: string;
+}
+
+/** Amounts a rider collected for shops and has not handed over yet. */
+export interface Collections {
+  totalPaise: number;
+  items: { orderId: string; orderNumber: string; amountPaise: number; collectedAt: string; shop: { id: string; name: string; city: string } }[];
 }
 
 export interface EarningsSummary {
@@ -84,6 +95,7 @@ export class DeliveryService {
 
   async setAvailability(partnerId: string, isAvailable: boolean): Promise<{ isAvailable: boolean }> {
     await this.db.update(deliveryProfiles).set({ isAvailable }).where(eq(deliveryProfiles.userId, partnerId));
+    if (isAvailable) await this.offerWaiting(partnerId);
     return { isAvailable };
   }
 
@@ -99,9 +111,9 @@ export class DeliveryService {
         address: orders.addressSnapshot,
         updatedAt: orders.updatedAt,
         riderPay: orders.deliveryEarningPaise,
-        businessName: wholesalerProfiles.businessName,
-        city: wholesalerProfiles.city,
-        pincode: wholesalerProfiles.pincode,
+        total: orders.totalPaise,
+        method: orders.paymentMethod,
+        shop: wholesalerProfiles,
         itemCount: sql<number>`(SELECT count(*)::int FROM order_items oi WHERE oi.order_id = ${orders.id})`,
       })
       .from(orders)
@@ -115,12 +127,68 @@ export class DeliveryService {
         id: r.id,
         orderNumber: r.orderNumber,
         itemCount: r.itemCount,
-        pickup: { businessName: r.businessName, city: r.city, pincode: r.pincode },
-        drop: { city: a.city, pincode: a.pincode },
+        pickup: {
+          businessName: r.shop.businessName,
+          addressLine: r.shop.addressLine,
+          city: r.shop.city,
+          pincode: r.shop.pincode,
+          latitude: r.shop.latitude,
+          longitude: r.shop.longitude,
+        },
+        drop: {
+          line1: a.line1,
+          line2: a.line2,
+          landmark: a.landmark,
+          city: a.city,
+          pincode: a.pincode,
+          latitude: a.latitude,
+          longitude: a.longitude,
+        },
+        distanceKm: distanceKm(r.shop, a),
+        collectPaise: r.method === 'on_delivery' ? r.total : null,
         earningPaise: r.riderPay ?? deliveryEarningPaise,
         readySince: r.updatedAt.toISOString(),
       };
     });
+  }
+
+  /** A rider who just came online or finished a delivery is offered the order that has waited longest. */
+  private async offerWaiting(partnerId: string): Promise<void> {
+    const [oldest] = await this.db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.status, 'packed'), isNull(orders.deliveryPartnerId)))
+      .orderBy(asc(orders.packedAt))
+      .limit(1);
+    if (oldest) this.notifications.offerJob(oldest.id, { only: partnerId });
+  }
+
+  /**
+   * Runs every half minute (index.ts). Packed orders nobody took are offered to riders again every
+   * two minutes for half an hour, and handed to the admin after the search time in the settings.
+   * Each update claims its rows, so several API processes never ring twice.
+   */
+  async sweep(): Promise<{ reoffered: number; escalated: number }> {
+    const { riderSearchMinutes } = await this.settings.get();
+    const waiting = and(eq(orders.status, 'packed'), isNull(orders.deliveryPartnerId));
+    const escalated = await this.db
+      .update(orders)
+      .set({ noRiderAt: new Date() })
+      .where(and(waiting, isNull(orders.noRiderAt), sql`${orders.packedAt} < now() - make_interval(mins => ${riderSearchMinutes}::int)`))
+      .returning({ id: orders.id });
+    const again = await this.db
+      .update(orders)
+      .set({ lastOfferedAt: new Date() })
+      .where(
+        and(
+          waiting,
+          sql`${orders.lastOfferedAt} < now() - interval '2 minutes'`,
+          sql`${orders.packedAt} > now() - interval '30 minutes'`,
+        ),
+      )
+      .returning({ id: orders.id });
+    for (const o of again) this.notifications.offerJob(o.id);
+    return { reoffered: again.length, escalated: escalated.length };
   }
 
   /**
@@ -133,8 +201,16 @@ export class DeliveryService {
         .select({ name: users.name, isAvailable: deliveryProfiles.isAvailable })
         .from(users)
         .innerJoin(deliveryProfiles, eq(deliveryProfiles.userId, users.id))
-        .where(eq(users.id, partnerId));
+        .where(eq(users.id, partnerId))
+        .for('update', { of: deliveryProfiles }); // two quick taps cannot pass the limit together
       if (!rider?.isAvailable) throw badRequest('PARTNER_UNAVAILABLE', 'Go online to take jobs');
+      const active = await tx.$count(
+        orders,
+        and(eq(orders.deliveryPartnerId, partnerId), sql`${orders.status} IN ('assigned', 'picked_up', 'out_for_delivery')`),
+      );
+      if (active >= MAX_ACTIVE_JOBS) {
+        throw conflict('TOO_MANY_JOBS', `Finish a delivery first. You can have ${MAX_ACTIVE_JOBS} at a time`);
+      }
       const taken = await tx
         .update(orders)
         .set({ status: 'assigned', deliveryPartnerId: partnerId, deliveryAcceptedAt: new Date(), deliveryOtpAttempts: 0 })
@@ -160,7 +236,7 @@ export class DeliveryService {
         .for('update');
       if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
       if (!['placed', 'forwarded', 'accepted', 'packed'].includes(o.status) || o.partner) {
-        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider pay can only change before a rider takes the order');
+        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider units can only change before a rider takes the order');
       }
       const before = o.pay ?? (await this.settings.get()).deliveryEarningPaise;
       await tx.update(orders).set({ deliveryEarningPaise: riderPayPaise }).where(eq(orders.id, orderId));
@@ -245,7 +321,7 @@ export class DeliveryService {
           .values({ orderId, status: 'assigned', actorId: partnerId, note: 'Accepted by delivery partner' });
       } else {
         // Back to the open jobs, offered to every available rider again.
-        await tx.update(orders).set({ status: 'packed', deliveryPartnerId: null }).where(eq(orders.id, orderId));
+        await tx.update(orders).set({ status: 'packed', deliveryPartnerId: null, lastOfferedAt: new Date() }).where(eq(orders.id, orderId));
         await tx.insert(orderEvents).values({
           orderId,
           status: 'packed',
@@ -254,7 +330,7 @@ export class DeliveryService {
         });
       }
     });
-    if (!accept) this.notifications.offerJob(orderId, partnerId);
+    if (!accept) this.notifications.offerJob(orderId, { except: partnerId });
   }
 
   async advance(partnerId: string, orderId: string, to: 'picked_up' | 'out_for_delivery'): Promise<void> {
@@ -289,13 +365,13 @@ export class DeliveryService {
           isNull(orders.arrivingNotifiedAt),
         ),
       )
-      .returning({ retailerId: orders.retailerId, orderNumber: orders.orderNumber, method: orders.paymentMethod });
+      .returning({ retailerId: orders.retailerId, orderNumber: orders.orderNumber, method: orders.paymentMethod, total: orders.totalPaise });
     if (o) {
       // Never includes the code itself: notifications show on locked screens.
       const ready =
-        o.method === 'pay_later'
-          ? 'keep your delivery code handy. This is a Pay Later order, so there is nothing to pay now.'
-          : 'keep your delivery code and any payment you agreed handy.';
+        o.method === 'on_delivery'
+          ? `keep your delivery code and ${units(o.total)} ready.`
+          : 'keep your delivery code ready. There is nothing to give the rider.';
       this.notifications.notifyUsers([o.retailerId], {
         title: 'Your order is almost there',
         body: `${o.orderNumber}. Please meet the delivery partner: ${ready}`,
@@ -311,12 +387,19 @@ export class DeliveryService {
     if (existing.status !== 'out_for_delivery') throw conflict('INVALID_STATUS_TRANSITION', 'Start the delivery first');
   }
 
-  /** Handover: the retailer reads out the 4-digit code from their app. */
-  async deliver(partnerId: string, orderId: string, code: string): Promise<void> {
+  /**
+   * Handover: the retailer reads out the 4-digit code from their app. When the rider collects for the
+   * shop, they must first confirm having the amount ([collected]).
+   */
+  async deliver(partnerId: string, orderId: string, code: string, collected: boolean): Promise<void> {
     const outcome = await this.db.transaction(async (tx) => {
       const o = await this.lockOrder(tx, orderId, partnerId);
       if (o.status !== 'picked_up' && o.status !== 'out_for_delivery') {
         throw conflict('INVALID_STATUS_TRANSITION', 'Pick up the order before delivering it');
+      }
+      const collects = o.paymentMethod === 'on_delivery';
+      if (collects && !collected) {
+        throw conflict('COLLECT_FIRST', `Collect ${units(o.totalPaise)} from the retailer, then confirm it`);
       }
       if (o.deliveryOtpAttempts >= DELIVERY_OTP_MAX_ATTEMPTS) {
         throw tooManyRequests('DELIVERY_OTP_LOCKED', 'Too many wrong codes. Ask the admin to reset the code');
@@ -332,7 +415,7 @@ export class DeliveryService {
 
       const now = new Date();
       const amountPaise = o.deliveryEarningPaise ?? (await this.settings.get()).deliveryEarningPaise;
-      await tx.update(orders).set({ status: 'delivered', deliveredAt: now }).where(eq(orders.id, orderId));
+      await tx.update(orders).set({ status: 'delivered', deliveredAt: now, ...(collects ? { collectedAt: now } : {}) }).where(eq(orders.id, orderId));
       await tx.insert(orderEvents).values({ orderId, status: 'delivered', actorId: partnerId });
       await tx
         .insert(deliveryEarnings)
@@ -344,6 +427,27 @@ export class DeliveryService {
       throw new AppError(400, 'DELIVERY_OTP_INVALID', `Wrong code. ${outcome.left} attempt(s) left`);
     }
     this.notifications.orderChanged(orderId, 'delivered');
+    await this.offerWaiting(partnerId);
+  }
+
+  /** What riders collected for shops that the shops have not confirmed receiving. */
+  async collections(partnerId: string): Promise<Collections> {
+    const rows = await this.db
+      .select({
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        amountPaise: orders.totalPaise,
+        collectedAt: orders.collectedAt,
+        shop: { id: wholesalerProfiles.userId, name: wholesalerProfiles.businessName, city: wholesalerProfiles.city },
+      })
+      .from(orders)
+      .innerJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
+      .where(and(eq(orders.deliveryPartnerId, partnerId), isNotNull(orders.collectedAt), isNull(orders.settledAt)))
+      .orderBy(asc(orders.collectedAt));
+    return {
+      totalPaise: rows.reduce((s, r) => s + r.amountPaise, 0),
+      items: rows.map((r) => ({ ...r, collectedAt: (r.collectedAt as Date).toISOString() })),
+    };
   }
 
   async earnings(partnerId: string): Promise<EarningsSummary> {
@@ -407,6 +511,8 @@ export class DeliveryService {
         deliveryAcceptedAt: orders.deliveryAcceptedAt,
         deliveryOtpAttempts: orders.deliveryOtpAttempts,
         deliveryEarningPaise: orders.deliveryEarningPaise,
+        paymentMethod: orders.paymentMethod,
+        totalPaise: orders.totalPaise,
       })
       .from(orders)
       .where(and(eq(orders.id, orderId), partnerId ? eq(orders.deliveryPartnerId, partnerId) : undefined))

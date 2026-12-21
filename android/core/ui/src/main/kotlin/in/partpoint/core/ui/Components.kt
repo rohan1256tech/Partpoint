@@ -32,11 +32,11 @@ import androidx.compose.ui.unit.dp
 /** Full-width primary action with a built-in loading state (no double taps while busy). */
 @Composable
 fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false) {
-    // The brand call to action: yellow with black text, in light and dark mode alike.
+    // The brand call to action: orange with black text, in light and dark mode alike.
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
-        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = BrandColors.Yellow, contentColor = BrandColors.Ink),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = BrandColors.Orange, contentColor = BrandColors.Ink),
         modifier = modifier.fillMaxWidth().heightIn(min = 52.dp),
     ) {
         if (loading) {
@@ -77,8 +77,8 @@ fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 }
 
 /**
- * Blocks screenshots and screen recording while this is on screen (README security: OTP and
- * payment screens use FLAG_SECURE). The flag is removed again when the screen leaves.
+ * Blocks screenshots and screen recording while this is on screen (README security: delivery
+ * code screens use FLAG_SECURE). The flag is removed again when the screen leaves.
  */
 @Composable
 fun SecureScreen() {

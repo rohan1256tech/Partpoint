@@ -35,21 +35,12 @@ export function allocate(total: number, weights: readonly number[]): number[] {
 }
 
 /**
- * Splitting an order across wholesalers: the coupon discount is shared by subtotal, and the
- * delivery fee stays on the first part (the retailer paid it once). The parts add up exactly
- * to the original order.
+ * What the wholesaler owes the platform for an order, before the delivery fee: commission on the
+ * goods, less the coupon (a coupon is the platform's cost, so the wholesaler is not out of pocket).
+ * Negative when the coupon is larger than the commission.
  */
-export function splitTotals(
-  partSubtotals: readonly number[],
-  original: Pick<OrderTotals, 'discountPaise' | 'deliveryFeePaise'>,
-): OrderTotals[] {
-  const discounts = allocate(original.discountPaise, partSubtotals);
-  return partSubtotals.map((sub, i) => orderTotals(sub, discounts[i] as number, i === 0 ? original.deliveryFeePaise : 0));
-}
-
-/** Partpoint's margin on a forwarded order: goods value after discount, minus what the wholesaler is paid. */
-export function marginFor(totals: Pick<OrderTotals, 'subtotalPaise' | 'discountPaise'>, supplyTotalPaise: number): number {
-  return totals.subtotalPaise - totals.discountPaise - supplyTotalPaise;
+export function commissionFor(totals: Pick<OrderTotals, 'subtotalPaise' | 'discountPaise'>, bps: number): number {
+  return Math.round((totals.subtotalPaise * bps) / 10_000) - totals.discountPaise;
 }
 
 export interface CouponTerms {

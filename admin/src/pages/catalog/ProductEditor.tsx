@@ -16,7 +16,6 @@ import {
   SimpleGrid,
   Stack,
   Switch,
-  Table,
   Text,
   Textarea,
   TextInput,
@@ -24,17 +23,20 @@ import {
 import { IconEdit, IconPhotoUp, IconPlus, IconTrash } from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { api, errorMessage } from '../../api/client';
-import type { Brand, Category, PresignedUpload, ProductDetail, Variant } from '../../api/types';
-import { RupeeInput } from '../../components/MoneyInput';
-import { count, dateTime, rupees } from '../../lib/format';
+import type { Brand, Category, Page, PresignedUpload, ProductDetail, UserListItem, Variant } from '../../api/types';
+import { UnitsInput } from '../../components/MoneyInput';
+import { count, dateTime, units } from '../../lib/format';
 import { toWebp } from '../../lib/image';
 import { useAction } from '../../lib/mutations';
+import { changeText } from './changeText';
 import { ProductStatusBadge } from './ProductsPage';
 
 const GST_RATES = [0, 500, 1200, 1800, 2800, 4000];
 
 interface DetailsForm {
+  wholesalerId: string | null;
   name: string;
   categoryId: string | null;
   brandId: string | null;
@@ -49,29 +51,30 @@ interface VariantForm {
   sku: string;
   mrpPaise: number | null;
   pricePaise: number | null;
+  stockQty: number;
   minOrderQty: number;
   isActive: boolean;
   slabs: { minQty: number | null; pricePaise: number | null }[];
 }
 
-const emptyVariant = (): VariantForm => ({ name: '', sku: '', mrpPaise: null, pricePaise: null, minOrderQty: 1, isActive: true, slabs: [] });
+const emptyVariant = (): VariantForm => ({ name: '', sku: '', mrpPaise: null, pricePaise: null, stockQty: 0, minOrderQty: 1, isActive: true, slabs: [] });
 
 /** Problems that stop a variant being saved; the server checks the same rules. */
 function variantProblems(v: VariantForm): string[] {
   const out: string[] = [];
   if (!v.name.trim()) out.push('Give the variant a name, e.g. “Black” or “With frame”');
   if (!v.mrpPaise) out.push('Enter the MRP');
-  if (!v.pricePaise) out.push('Enter the price retailers pay');
-  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('Price cannot be higher than MRP');
+  if (!v.pricePaise) out.push('Enter the rate');
+  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('The rate cannot be higher than the MRP');
   let prevQty = v.minOrderQty;
   let prevPrice = v.pricePaise ?? Infinity;
   for (const s of [...v.slabs].sort((a, b) => (a.minQty ?? 0) - (b.minQty ?? 0))) {
     if (!s.minQty || !s.pricePaise) {
-      out.push('Fill in or remove the empty bulk price row');
+      out.push('Fill in or remove the empty bulk rate row');
       break;
     }
     if (s.minQty <= prevQty) out.push(`Bulk quantity ${s.minQty} must be above ${prevQty}`);
-    else if (s.pricePaise >= prevPrice) out.push(`Bulk price for ${s.minQty}+ must be lower than the price before it`);
+    else if (s.pricePaise >= prevPrice) out.push(`Bulk rate for ${s.minQty}+ must be lower than the one before it`);
     prevQty = s.minQty;
     prevPrice = s.pricePaise;
   }
@@ -83,11 +86,13 @@ const variantBody = (v: VariantForm) => ({
   ...(v.sku.trim() ? { sku: v.sku.trim() } : {}),
   mrpPaise: v.mrpPaise,
   pricePaise: v.pricePaise,
+  stockQty: v.stockQty,
   minOrderQty: v.minOrderQty,
   slabs: v.slabs.map((s) => ({ minQty: s.minQty, pricePaise: s.pricePaise })),
 });
 
 const detailsBody = (d: DetailsForm, editing: boolean) => ({
+  ...(d.wholesalerId ? { wholesalerId: d.wholesalerId } : {}),
   name: d.name.trim(),
   categoryId: d.categoryId,
   brandId: d.brandId,
@@ -136,6 +141,7 @@ export function ProductEditor({
 
 function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
   const [details, setDetails] = useState<DetailsForm>({
+    wholesalerId: null,
     name: '',
     categoryId: null,
     brandId: null,
@@ -147,6 +153,7 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
   const [variants, setVariants] = useState<VariantForm[]>([emptyVariant()]);
   const [tried, setTried] = useState(false);
   const problems = [
+    ...(details.wholesalerId ? [] : ['Choose the shop that sells it']),
     ...(details.name.trim() ? [] : ['Enter the product name']),
     ...(details.categoryId ? [] : ['Choose a category']),
     ...variants.flatMap((v, i) => variantProblems(v).map((m) => (variants.length > 1 ? `Variant ${i + 1}: ${m}` : m))),
@@ -160,11 +167,10 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
 
   return (
     <Stack>
-      <DetailsFields value={details} onChange={setDetails} />
+      <DetailsFields value={details} onChange={setDetails} withShop />
       <Divider label="Variants" labelPosition="left" />
       <Text size="sm" c="dimmed">
-        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Price is what retailers pay Sakshay Connect, GST
-        included.
+        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Rates are in units (1 unit = ₹1), GST included.
       </Text>
       {variants.map((v, i) => (
         <Paper key={i} withBorder p="sm" radius="md">
@@ -207,8 +213,10 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
 // ------------------------------------------------------------------------------------- edit
 
 function EditProduct({ p }: { p: ProductDetail }) {
-  const invalidate = [['products'], ['product', p.id]];
+  const invalidate = [['products'], ['product', p.id], ['attention']];
   const [details, setDetails] = useState<DetailsForm>({
+    // A product stays in its shop; only one without a shop can be given one.
+    wholesalerId: null,
     name: p.name,
     categoryId: p.category.id,
     brandId: p.brand?.id ?? null,
@@ -229,6 +237,13 @@ function EditProduct({ p }: { p: ProductDetail }) {
     invalidate,
     onDone: () => setHideReason(''),
   });
+  const [rejectReason, setRejectReason] = useState('');
+  const reject = useAction({
+    run: () => api.post<ProductDetail>(`/v1/admin/products/${p.id}/reject`, { reason: rejectReason.trim() }),
+    success: 'Sent back to the shop with your note',
+    invalidate,
+    onDone: () => setRejectReason(''),
+  });
   const totalStock = p.variants.filter((v) => v.isActive).reduce((s, v) => s + v.stockQty, 0);
 
   return (
@@ -239,6 +254,11 @@ function EditProduct({ p }: { p: ProductDetail }) {
           <Badge variant="light" color={totalStock > 0 ? 'teal' : 'red'}>
             {totalStock > 0 ? `${count(totalStock)} in stock` : 'Out of stock'}
           </Badge>
+          {p.shop && (
+            <Badge variant="light" color="blue">
+              {p.shop.name}, {p.shop.city}
+            </Badge>
+          )}
           <Text size="xs" c="dimmed">
             Updated {dateTime(p.updatedAt)}
           </Text>
@@ -252,23 +272,34 @@ function EditProduct({ p }: { p: ProductDetail }) {
           </Group>
         ) : (
           <Button size="xs" onClick={() => visibility.mutate('publish')} loading={visibility.isPending}>
-            Publish
+            {p.status === 'pending' ? 'Approve and publish' : 'Publish'}
           </Button>
         )}
       </Group>
+      {p.status === 'pending' && (
+        <Alert color="orange" title="Waiting for your approval">
+          <Text size="sm">Check the photos and details. You can correct anything below before publishing.</Text>
+          <Group mt="xs" align="flex-end">
+            <TextInput flex={1} size="xs" label="Or tell the shop what to fix" maxLength={500} value={rejectReason} onChange={(e) => setRejectReason(e.currentTarget.value)} />
+            <Button size="xs" color="red" variant="light" disabled={!rejectReason.trim()} loading={reject.isPending} onClick={() => reject.mutate(undefined)}>
+              Send back
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {p.statusReason && p.status !== 'active' && <Alert color="yellow">{p.statusReason}</Alert>}
 
       <ImagesSection p={p} />
 
       <Divider label="Details" labelPosition="left" />
-      <DetailsFields value={details} onChange={setDetails} />
+      <DetailsFields value={details} onChange={setDetails} withShop={!p.shop} />
       <Group justify="flex-end">
         <Button variant="default" onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={!details.name.trim() || !details.categoryId}>
           Save details
         </Button>
       </Group>
 
-      <Divider label="Variants, prices and stock" labelPosition="left" />
+      <Divider label="Variants, rates and stock" labelPosition="left" />
       <VariantsSection p={p} />
     </Stack>
   );
@@ -378,7 +409,7 @@ function VariantsSection({ p }: { p: ProductDetail }) {
 }
 
 function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
-  const offers = v.offers ?? [];
+  const c = v.pendingChange;
   return (
     <Paper withBorder p="sm" radius="md" style={{ opacity: v.isActive ? 1 : 0.6 }}>
       <Group justify="space-between" align="flex-start">
@@ -393,9 +424,9 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
             )}
           </Group>
           <Text size="sm">
-            {rupees(v.pricePaise)}{' '}
+            {units(v.pricePaise)}{' '}
             <Text span size="xs" c="dimmed" td="line-through">
-              {rupees(v.mrpPaise)}
+              {units(v.mrpPaise)}
             </Text>
             {v.minOrderQty > 1 && (
               <Text span size="xs" c="dimmed">
@@ -406,7 +437,7 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
           </Text>
           {v.slabs.length > 0 && (
             <Text size="xs" c="dimmed">
-              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${rupees(s.pricePaise)}`).join(', ')}
+              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${units(s.pricePaise)}`).join(', ')}
             </Text>
           )}
         </div>
@@ -414,47 +445,15 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
           Edit
         </Button>
       </Group>
-      <Text size="xs" fw={600} c="dimmed" tt="uppercase" mt="sm" mb={4}>
-        Wholesaler stock · {count(v.stockQty)} available
+      <Text size="sm" mt="xs" c={v.stockQty === 0 ? 'red' : undefined}>
+        {v.stockQty === 0 ? 'Out of stock' : `${count(v.stockQty)} pieces in stock`}
       </Text>
-      {offers.length === 0 ? (
-        <Text size="sm" c="dimmed">
-          No wholesaler stocks this yet. Wholesalers add stock from the Sakshay Connect app.
-        </Text>
-      ) : (
-        <Table fz="sm" verticalSpacing={4}>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Wholesaler</Table.Th>
-              <Table.Th ta="right">Supply price</Table.Th>
-              <Table.Th ta="right">Margin</Table.Th>
-              <Table.Th ta="right">Stock</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {offers.map((o) => {
-              const margin = v.pricePaise - o.supplyPricePaise;
-              const off = !o.isActive || !o.usable;
-              return (
-                <Table.Tr key={o.wholesalerId} c={off ? 'dimmed' : undefined}>
-                  <Table.Td>
-                    {o.businessName}
-                    <Text span size="xs" c="dimmed">
-                      {' '}
-                      · {o.city}
-                      {!o.isActive ? ' · paused' : !o.usable ? ' · account not active' : ''}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td ta="right">{rupees(o.supplyPricePaise)}</Table.Td>
-                  <Table.Td ta="right" c={margin < 0 ? 'red' : undefined}>
-                    {rupees(margin)} ({((margin / v.pricePaise) * 100).toFixed(1)}%)
-                  </Table.Td>
-                  <Table.Td ta="right">{count(o.stockQty)}</Table.Td>
-                </Table.Tr>
-              );
-            })}
-          </Table.Tbody>
-        </Table>
+      {c && (
+        <Alert color="teal" p="xs" mt="xs">
+          <Text size="sm">
+            The shop asked for {changeText(c)}. <Link to="/catalog/stock-changes">Decide</Link>
+          </Text>
+        </Alert>
       )}
     </Paper>
   );
@@ -468,6 +467,7 @@ function VariantEditor({ productId, variant, onDone }: { productId: string; vari
           sku: variant.sku ?? '',
           mrpPaise: variant.mrpPaise,
           pricePaise: variant.pricePaise,
+          stockQty: variant.stockQty,
           minOrderQty: variant.minOrderQty,
           isActive: variant.isActive,
           slabs: variant.slabs,
@@ -481,6 +481,8 @@ function VariantEditor({ productId, variant, onDone }: { productId: string; vari
       variant
         ? api.patch<ProductDetail>(`/v1/admin/products/variants/${variant.id}`, {
             ...variantBody(v),
+            // Sent only when edited: pieces may have sold since this form was opened.
+            stockQty: v.stockQty === variant.stockQty ? undefined : v.stockQty,
             sku: v.sku.trim() || null,
             isActive: v.isActive,
           })
@@ -522,7 +524,12 @@ function VariantEditor({ productId, variant, onDone }: { productId: string; vari
 
 // ------------------------------------------------------------------------------------- fields
 
-function DetailsFields({ value: d, onChange }: { value: DetailsForm; onChange: (d: DetailsForm) => void }) {
+function DetailsFields({ value: d, onChange, withShop }: { value: DetailsForm; onChange: (d: DetailsForm) => void; withShop?: boolean }) {
+  const shops = useQuery({
+    queryKey: ['wholesalers', 'approved-only'],
+    queryFn: () => api.get<Page<UserListItem>>('/v1/admin/users', { role: 'wholesaler', status: 'approved', limit: 100 }),
+    enabled: !!withShop,
+  });
   const categories = useQuery({ queryKey: ['admin-categories'], queryFn: () => api.get<{ items: Category[] }>('/v1/admin/categories') });
   const brands = useQuery({ queryKey: ['admin-brands'], queryFn: () => api.get<{ items: Brand[] }>('/v1/admin/brands') });
   const cats = categories.data?.items ?? [];
@@ -532,6 +539,17 @@ function DetailsFields({ value: d, onChange }: { value: DetailsForm; onChange: (
   };
   return (
     <Stack gap="sm">
+      {withShop && (
+        <Select
+          label="Shop"
+          description="The wholesaler who sells it. This cannot be changed later."
+          required
+          searchable
+          value={d.wholesalerId}
+          onChange={(v) => onChange({ ...d, wholesalerId: v })}
+          data={(shops.data?.items ?? []).map((w) => ({ value: w.id, label: w.businessName ?? w.name }))}
+        />
+      )}
       <TextInput
         label="Product name"
         description="Say what it is and which phones it fits, e.g. “Display combo for Aero A15”."
@@ -596,18 +614,19 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
         <TextInput label="Variant" placeholder="Black, With frame, Pack of 10…" value={v.name} maxLength={80} onChange={(e) => onChange({ ...v, name: e.currentTarget.value })} />
         <TextInput label="SKU (optional)" value={v.sku} maxLength={60} onChange={(e) => onChange({ ...v, sku: e.currentTarget.value })} />
       </SimpleGrid>
-      <SimpleGrid cols={3}>
-        <RupeeInput label="MRP" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
-        <RupeeInput
-          label="Retailer price"
+      <SimpleGrid cols={4}>
+        <UnitsInput label="MRP" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
+        <UnitsInput
+          label="Rate"
           paise={v.pricePaise}
           onPaise={(pricePaise) => onChange({ ...v, pricePaise })}
           error={v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise ? 'Above MRP' : undefined}
         />
+        <NumberInput label="Stock (pieces)" min={0} max={1_000_000} allowDecimal={false} value={v.stockQty} onChange={(n) => onChange({ ...v, stockQty: Math.max(0, Number(n) || 0) })} />
         <NumberInput label="Minimum order" min={1} allowDecimal={false} value={v.minOrderQty} onChange={(n) => onChange({ ...v, minOrderQty: Math.max(1, Number(n) || 1) })} />
       </SimpleGrid>
       <Text size="xs" fw={600} c="dimmed">
-        Bulk prices (optional)
+        Bulk rates (optional)
       </Text>
       {v.slabs.map((s, i) => (
         <Group key={i} gap="xs" align="flex-end">
@@ -620,14 +639,14 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
             onChange={(n) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, minQty: n === '' ? null : Number(n) } : x)) })}
             w={120}
           />
-          <RupeeInput
+          <UnitsInput
             size="xs"
-            label={i === 0 ? 'Price each' : undefined}
+            label={i === 0 ? 'Rate each' : undefined}
             paise={s.pricePaise}
             onPaise={(pricePaise) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, pricePaise } : x)) })}
             w={140}
           />
-          <CloseButton aria-label="Remove bulk price" onClick={() => onChange({ ...v, slabs: v.slabs.filter((_, j) => j !== i) })} />
+          <CloseButton aria-label="Remove bulk rate" onClick={() => onChange({ ...v, slabs: v.slabs.filter((_, j) => j !== i) })} />
         </Group>
       ))}
       <Group justify="space-between">
@@ -638,7 +657,7 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
           disabled={v.slabs.length >= 5}
           onClick={() => onChange({ ...v, slabs: [...v.slabs, { minQty: null, pricePaise: null }] })}
         >
-          Add bulk price
+          Add bulk rate
         </Button>
         {withActive && <Switch label="Available to order" checked={v.isActive} onChange={(e) => onChange({ ...v, isActive: e.currentTarget.checked })} />}
       </Group>

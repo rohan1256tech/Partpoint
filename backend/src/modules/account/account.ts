@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
@@ -10,7 +10,8 @@ import {
   deliveryProfiles,
   orders,
   otpCodes,
-  supplierOffers,
+  products,
+  productVariants,
   pushTokens,
   retailerProfiles,
   sessions,
@@ -149,7 +150,9 @@ export class AccountService {
     }
     if (u.role === 'wholesaler') {
       // The business record stays for tax purposes; its stock is taken off sale.
-      await tx.update(supplierOffers).set({ isActive: false, stockQty: 0 }).where(eq(supplierOffers.wholesalerId, userId));
+      const own = tx.select({ id: products.id }).from(products).where(eq(products.wholesalerId, userId));
+      await tx.update(productVariants).set({ stockQty: 0 }).where(inArray(productVariants.productId, own));
+      await tx.update(products).set({ status: 'hidden', statusReason: 'Shop closed' }).where(eq(products.wholesalerId, userId));
     }
     if (u.role === 'delivery') {
       await tx
@@ -174,12 +177,12 @@ export class AccountService {
       );
     }
     if (role === 'retailer' && (await retailerOwes(tx, userId)) > 0) {
-      throw conflict('HAS_BALANCE', 'Please pay your Pay Later bills before closing your account');
+      throw conflict('HAS_BALANCE', 'Please settle your Settle Later bills before closing your account');
     }
     if (role === 'wholesaler') {
       const [b] = await this.finance.wholesalerBalances(userId, tx);
-      if (b && b.balancePaise !== 0) {
-        throw conflict('HAS_BALANCE', 'Your payouts are not yet settled. Please contact support to close your account');
+      if (b && (b.balancePaise !== 0 || b.commissionDuePaise > 0)) {
+        throw conflict('HAS_BALANCE', 'Your account with us is not yet settled. Please contact support to close your account');
       }
     }
     if (role === 'delivery') {
@@ -188,7 +191,11 @@ export class AccountService {
         .from(deliveryEarnings)
         .where(and(eq(deliveryEarnings.deliveryPartnerId, userId), isNull(deliveryEarnings.paidOutAt), sql`${deliveryEarnings.amountPaise} > 0`));
       if ((e?.n ?? 0) > 0) {
-        throw conflict('HAS_BALANCE', 'Your earnings are not yet paid out. Please contact support to close your account');
+        throw conflict('HAS_BALANCE', 'Your units are not yet settled. Please contact support to close your account');
+      }
+      const held = await tx.$count(orders, and(eq(orders.deliveryPartnerId, userId), isNotNull(orders.collectedAt), isNull(orders.settledAt)));
+      if (held > 0) {
+        throw conflict('HAS_BALANCE', 'Hand over what you collected to the shops before closing your account');
       }
     }
   }

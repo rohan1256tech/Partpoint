@@ -3,12 +3,12 @@ package `in`.partpoint.app.shop
 import `in`.partpoint.core.auth.push.OpenOrderFromNotification
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Receipt
@@ -44,15 +44,17 @@ import kotlin.reflect.KClass
 
 // Routes
 @Serializable data object HomeTab
-@Serializable data object CategoriesTab
+@Serializable data object ShopsTab
+@Serializable data object Categories
+@Serializable data class ShopRoute(val id: String)
 @Serializable data object CartTab
 @Serializable data object OrdersTab
 @Serializable data object AccountTab
 @Serializable data object Search
 @Serializable data class Products(val title: String, val categoryId: String? = null, val brandId: String? = null)
 @Serializable data class Product(val id: String)
-@Serializable data object Checkout
-@Serializable data class Placed(val number: String, val total: Long)
+@Serializable data class Checkout(val shopId: String)
+@Serializable data class Placed(val id: String, val number: String, val total: Long, val shop: String)
 @Serializable data class Order(val id: String)
 @Serializable data object PayLater
 @Serializable data object Addresses
@@ -62,7 +64,7 @@ private data class Tab(val route: Any, val type: KClass<*>, val label: String, v
 
 private val TABS = listOf(
     Tab(HomeTab, HomeTab::class, "Home", Icons.Outlined.Home, Icons.Filled.Home),
-    Tab(CategoriesTab, CategoriesTab::class, "Categories", Icons.Outlined.Category, Icons.Filled.Category),
+    Tab(ShopsTab, ShopsTab::class, "Shops", Icons.Outlined.Storefront, Icons.Filled.Storefront),
     Tab(CartTab, CartTab::class, "Cart", Icons.Outlined.ShoppingCart, Icons.Filled.ShoppingCart),
     Tab(OrdersTab, OrdersTab::class, "Orders", Icons.Outlined.Receipt, Icons.Filled.Receipt),
     Tab(AccountTab, AccountTab::class, "Account", Icons.Outlined.Person, Icons.Filled.Person),
@@ -107,45 +109,51 @@ fun RetailerApp(me: Me, shell: RetailerShellViewModel = hiltViewModel()) {
     ) { padding ->
         NavHost(nav, startDestination = HomeTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             val openProduct: (String) -> Unit = { nav.navigate(Product(it)) }
+            val openShop: (String) -> Unit = { nav.navigate(ShopRoute(it)) }
             composable<HomeTab> {
                 HomeScreen(
                     onSearch = { nav.navigate(Search) },
                     onCategory = { nav.navigate(Products(it.name, categoryId = it.id)) },
                     onBrand = { nav.navigate(Products(it.name, brandId = it.id)) },
                     onProduct = openProduct,
-                    onShop = { nav.switchTab(CategoriesTab) },
+                    onShop = openShop,
+                    onShops = { nav.switchTab(ShopsTab) },
+                    onCategories = { nav.navigate(Categories) },
                     onOrders = { nav.switchTab(OrdersTab) },
                     onAddresses = { nav.navigate(Addresses) },
                 )
             }
-            composable<CategoriesTab> { CategoriesScreen(onCategory = { nav.navigate(Products(it.name, categoryId = it.id)) }) }
+            composable<ShopsTab> { ShopsScreen(onShop = openShop) }
+            composable<ShopRoute> { ShopScreen(onBack = { nav.popBackStack() }, onProduct = openProduct, onCart = { nav.switchTab(CartTab) }) }
+            composable<Categories> { CategoriesScreen(onBack = { nav.popBackStack() }, onCategory = { nav.navigate(Products(it.name, categoryId = it.id)) }) }
             composable<CartTab> {
-                CartScreen(onBrowse = { nav.switchTab(HomeTab) }, onProduct = openProduct, onCheckout = { nav.navigate(Checkout) })
+                CartScreen(onBrowse = { nav.switchTab(ShopsTab) }, onProduct = openProduct, onShop = openShop, onCheckout = { nav.navigate(Checkout(it)) })
             }
-            composable<OrdersTab> { OrdersScreen(onOrder = { nav.navigate(Order(it)) }, onBrowse = { nav.switchTab(HomeTab) }) }
+            composable<OrdersTab> { OrdersScreen(onOrder = { nav.navigate(Order(it)) }, onBrowse = { nav.switchTab(ShopsTab) }) }
             composable<AccountTab> { AccountScreen(me, onOrders = { nav.switchTab(OrdersTab) }, onPayLater = { nav.navigate(PayLater) }, onAddresses = { nav.navigate(Addresses) }, onWishlist = { nav.navigate(Wishlist) }) }
 
-            composable<Search> { ProductListScreen(title = null, query = ProductQuery(), onBack = { nav.popBackStack() }, onProduct = openProduct) }
+            composable<Search> { ProductListScreen(title = null, query = ProductQuery(), onBack = { nav.popBackStack() }, onProduct = openProduct, onShop = openShop) }
             composable<Products> { e ->
                 val r = e.toRoute<Products>()
-                ProductListScreen(r.title, ProductQuery(categoryId = r.categoryId, brandId = r.brandId), onBack = { nav.popBackStack() }, onProduct = openProduct)
+                ProductListScreen(r.title, ProductQuery(categoryId = r.categoryId, brandId = r.brandId), onBack = { nav.popBackStack() }, onProduct = openProduct, onShop = openShop)
             }
             composable<Product> {
                 ProductScreen(
                     onBack = { nav.popBackStack() },
                     onOpenCart = { nav.switchTab(CartTab) },
+                    onShop = openShop,
                 )
             }
             composable<Checkout> {
-                CheckoutScreen(onBack = { nav.popBackStack() }, onPlaced = { placed ->
-                    nav.navigate(Placed(placed.orderNumber, placed.totalPaise)) { popUpTo(CartTab) }
+                CheckoutScreen(onBack = { nav.popBackStack() }, onPlaced = { placed, shop ->
+                    nav.navigate(Placed(placed.id, placed.orderNumber, placed.totalPaise, shop)) { popUpTo(CartTab) }
                 })
             }
             composable<Placed> { e ->
                 val p = e.toRoute<Placed>()
-                OrderPlacedScreen(p.number, p.total, onViewOrders = { nav.switchTab(OrdersTab) }, onContinue = { nav.switchTab(HomeTab) })
+                OrderPlacedScreen(p.number, p.total, p.shop, onViewOrder = { nav.navigate(Order(p.id)) { popUpTo<Placed> { inclusive = true } } }, onContinue = { nav.switchTab(HomeTab) })
             }
-            composable<Order> { OrderDetailScreen(onBack = { nav.popBackStack() }, onProduct = openProduct) }
+            composable<Order> { OrderDetailScreen(onBack = { nav.popBackStack() }, onProduct = openProduct, onShop = openShop) }
             composable<PayLater> { PayLaterScreen(onBack = { nav.popBackStack() }, onOrder = { nav.navigate(Order(it)) }) }
             composable<Addresses> { AddressesScreen(onBack = { nav.popBackStack() }) }
             composable<Wishlist> { WishlistScreen(onBack = { nav.popBackStack() }, onProduct = openProduct) }

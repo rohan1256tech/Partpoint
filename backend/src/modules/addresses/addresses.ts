@@ -120,7 +120,10 @@ export class AddressesService {
   }
 
   async update(userId: string, id: string, input: z.infer<typeof addressUpdate>) {
-    await this.getOwn(userId, id);
+    const before = await this.getOwn(userId, id);
+    // The saved map point belonged to the old address: riders must not be sent there.
+    const moved = (['line1', 'city', 'pincode'] as const).some((k) => input[k] !== undefined && input[k] !== before[k]);
+    const change = moved && input.latitude === undefined ? { ...input, latitude: null, longitude: null } : input;
     return this.db.transaction(async (tx) => {
       if (input.isDefault) {
         await tx
@@ -130,7 +133,7 @@ export class AddressesService {
       }
       const [row] = await tx
         .update(addresses)
-        .set(input)
+        .set(change)
         .where(and(eq(addresses.id, id), eq(addresses.userId, userId)))
         .returning();
       return view(row as AddressRow);

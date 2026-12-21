@@ -5,14 +5,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FormatTest {
-    @Test fun `rupees use Indian grouping`() {
-        assertEquals("₹1,23,456.50", rupees(12_345_650))
-        assertEquals("₹1,23,456", rupees(12_345_600))
-        assertEquals("₹1,23,456.00", rupees(12_345_600, alwaysDecimals = true))
-        assertEquals("₹999", rupees(99_900))
-        assertEquals("₹0", rupees(0))
-        assertEquals("−₹50", rupees(-5_000))
-        assertEquals("₹1,00,00,000", rupees(1_000_000_000))
+    @Test fun `amounts are units with Indian grouping`() {
+        assertEquals("1,23,456.50 units", units(12_345_650))
+        assertEquals("1,23,456 units", units(12_345_600))
+        assertEquals("1 unit", units(100))
+        assertEquals("0 units", units(0))
+        assertEquals("−50 units", units(-5_000))
+        assertEquals("1,00,00,000", unitsNumber(1_000_000_000))
+    }
+
+    @Test fun `distances read naturally`() {
+        assertEquals("350 m", distance(0.354))
+        assertEquals("10 m", distance(0.0))
+        assertEquals("4.2 km", distance(4.21))
     }
 
     @Test fun `times are shown in India time`() = assertEquals("27 Nov 2026, 1:30 AM", dateTime("2026-11-26T20:00:00Z"))

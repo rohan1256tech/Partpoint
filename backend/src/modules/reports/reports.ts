@@ -143,7 +143,7 @@ export class ReportsService {
     return toCsv(
       [
         'Order number', 'Placed at (IST)', 'Status', 'Retailer', 'City', 'PIN code', 'Wholesaler',
-        'Subtotal (₹)', 'Discount (₹)', 'Delivery fee (₹)', 'Total (₹)', 'Margin (₹)', 'Delivered at (IST)', 'Cancel reason',
+        'Subtotal (units)', 'Discount (units)', 'Delivery fee (units)', 'Total (units)', 'Commission (units)', 'Delivered at (IST)', 'Cancel reason',
       ],
       rows.map((r) => [
         r.order_number,
@@ -165,8 +165,8 @@ export class ReportsService {
   }
 
   /**
-   * A wholesaler's delivered sales in the range (by delivery date), per product. Amounts are what
-   * the wholesaler is paid (supply value), never Partpoint's selling price or margin.
+   * A wholesaler's delivered sales in the range (by delivery date), per product. For orders from
+   * before direct ordering, amounts are what the wholesaler was paid.
    */
   async wholesalerSales(wholesalerId: string, from: string, to: string) {
     const { start, end } = istDateRange(from, to);
@@ -174,15 +174,16 @@ export class ReportsService {
       this.db
         .execute<{ orders: number; goods: string; commission: string }>(sql`
           SELECT count(*)::int AS orders,
-                 COALESCE(sum(subtotal_paise - discount_paise - commission_paise), 0) AS goods,
-                 0 AS commission
+                 COALESCE(sum(CASE WHEN direct THEN subtotal_paise ELSE subtotal_paise - discount_paise - commission_paise END), 0) AS goods,
+                 -- A coupon was taken off the commission, so adding it back gives the plain commission.
+                 COALESCE(sum(commission_paise + discount_paise) FILTER (WHERE direct), 0) AS commission
           FROM orders WHERE wholesaler_id = ${wholesalerId} AND status = 'delivered'
             AND delivered_at >= ${start} AND delivered_at < ${end}`)
         .then((r) => r.rows),
       this.db
         .execute<{ product_id: string; name: string; variant: string; qty: string; sales: string }>(sql`
           SELECT oi.product_id, max(oi.product_name) AS name, oi.variant_name AS variant,
-                 sum(oi.qty) AS qty, sum(COALESCE(oi.supply_unit_price_paise, 0) * oi.qty) AS sales
+                 sum(oi.qty) AS qty, sum(COALESCE(oi.supply_unit_price_paise * oi.qty, oi.line_total_paise)) AS sales
           FROM order_items oi JOIN orders o ON o.id = oi.order_id
           WHERE o.wholesaler_id = ${wholesalerId} AND o.status = 'delivered'
             AND o.delivered_at >= ${start} AND o.delivered_at < ${end}
@@ -230,7 +231,7 @@ export const adminReportRoutes: FastifyPluginAsync<Deps> = async (app, { reports
   app.get('/dashboard', async () => reports.dashboard());
   app.get('/reports/orders.csv', async (req, reply) => {
     const q = parse(rangeQuery, req.query);
-    return sendCsv(reply, `partpoint-orders-${q.from}-to-${q.to}.csv`, await reports.ordersCsv(q.from, q.to));
+    return sendCsv(reply, `rabzo-orders-${q.from}-to-${q.to}.csv`, await reports.ordersCsv(q.from, q.to));
   });
 };
 
@@ -242,7 +243,7 @@ export const wholesalerReportRoutes: FastifyPluginAsync<Deps> = async (app, { re
     const report = await reports.wholesalerSales(currentUser(req).id, q.from, q.to);
     if (q.format === 'json') return report;
     const csv = toCsv(
-      ['Product', 'Variant', 'Quantity', 'Sales (₹)'],
+      ['Product', 'Variant', 'Quantity', 'Sales (units)'],
       report.products.map((p) => [p.name, p.variant, p.qty, rupees(p.salesPaise)]),
     );
     return sendCsv(reply, `sales-${q.from}-to-${q.to}.csv`, csv);

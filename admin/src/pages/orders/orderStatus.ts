@@ -1,7 +1,7 @@
-import type { OrderStatus } from '../../api/types';
+import type { AttentionKind, OrderStatus, PaymentMethod } from '../../api/types';
 
 export const ORDER_STATUS_COLOR: Record<OrderStatus, string> = {
-  placed: 'red',
+  placed: 'blue',
   forwarded: 'blue',
   accepted: 'cyan',
   packed: 'violet',
@@ -15,9 +15,9 @@ export const ORDER_STATUS_COLOR: Record<OrderStatus, string> = {
 /** Statuses in which the admin may still cancel (before the rider picks the goods up). */
 export const ADMIN_CANCELLABLE: readonly OrderStatus[] = ['placed', 'forwarded', 'accepted', 'packed', 'assigned'];
 
-/** How the admin panel names each status. "placed" orders wait for the admin. */
+/** How the admin panel names each status. "placed" orders wait for the shop to accept. */
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
-  placed: 'Needs wholesaler',
+  placed: 'New, with shop',
   forwarded: 'Sent to wholesaler',
   accepted: 'Accepted',
   packed: 'Packed',
@@ -26,6 +26,19 @@ export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
   out_for_delivery: 'Out for delivery',
   delivered: 'Delivered',
   cancelled: 'Cancelled',
+};
+
+/** Why an order is on the attention list, and what to do about it. */
+export const ATTENTION_LABEL: Record<AttentionKind, string> = {
+  shop_waiting: 'Shop has not answered',
+  no_rider: 'No rider has taken it',
+  rider_waiting: 'Rider has not accepted',
+};
+
+export const SETTLE_LABEL: Record<PaymentMethod, string> = {
+  normal: 'Settle directly with the shop',
+  on_delivery: 'Settle on delivery',
+  pay_later: 'Settle later',
 };
 
 /** Packed orders wait for a rider; assigned ones can be reassigned until pickup. */

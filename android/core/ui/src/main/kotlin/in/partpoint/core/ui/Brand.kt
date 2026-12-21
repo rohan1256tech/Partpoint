@@ -38,40 +38,38 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** The business's public name and promise, shown in both apps. */
 object Brand {
-    const val NAME = "Sakshay Connect"
-    const val DELIVERY_APP = "Sakshay Connect Delivery"
-    const val TAGLINE = "Parts. Price. Fast Delivery."
+    const val NAME = "Rabzo"
+    const val DELIVERY_APP = "Rabzo Delivery"
+    const val TAGLINE = "Fast Parts. Fast Delivery."
 }
 
 /** Bundled, licence-free photos (Pexels, see core/ui/PHOTO_CREDITS.md). */
@@ -80,44 +78,29 @@ object BrandPhotos {
     val Parts = R.drawable.img_hero_parts
 }
 
-/**
- * The Sakshay Connect mark: an "S" drawn as one circuit trace joining two nodes (parts that
- * connect), in signal yellow on a black tile. Drawn in code so it is crisp at every size; the
- * launcher icon uses the same geometry.
- */
+// The logo's shapes on a 100 × 100 grid; the launcher icon uses the same ones.
+private const val MARK_WHITE = "M37.78,28.89H76.11C82.78,28.89 87,33.33 87,38.89C87,41.78 85.89,44.33 83.89,46.33L76.78,39.78C76.33,38.33 75,37.22 73,37.22H34.44ZM48.56,45.78L67.44,68.67L48.56,56.33L34.78,68.22L20.33,70.78Z"
+private const val MARK_ORANGE = "M33.67,39H49.33L45.78,46.44L17.78,71.11ZM76.78,39.78L83.89,46.33C81.11,49.67 76.67,51.33 71.67,51.44H66.33L73.33,60.22C78.33,65.56 83.89,68.33 90,69.33H71.33L50.67,44.22H71.67C74.78,44.22 76.67,42.44 76.78,39.78Z"
+private const val MARK_SPEED = "M33.67,33.56L18.11,35.22L33.33,35.56ZM31.67,38.56L12.78,40L30.78,41ZM29.11,44L10,45.56L28,46.78ZM26.11,49.67L11.67,51L25,52.22Z"
+
+/** The Rabzo mark: a leaning "R" with speed lines on a black tile. Drawn in code, so it is crisp at every size. */
 @Composable
-fun BrandMark(
-    modifier: Modifier = Modifier,
-    size: Dp = 40.dp,
-    tile: Color = BrandColors.Ink,
-    trace: Color = BrandColors.Yellow,
-    node: Color = Color.White,
-) {
+fun BrandMark(modifier: Modifier = Modifier, size: Dp = 40.dp, tile: Color = Color(0xFF0A0A0C)) {
+    val shapes = remember { listOf(MARK_WHITE, MARK_ORANGE, MARK_SPEED).map { PathParser().parsePathString(it).toPath() } }
     Canvas(modifier.size(size).semantics { contentDescription = Brand.NAME }) {
         val s = this.size.minDimension
-        drawRoundRect(tile, cornerRadius = CornerRadius(s * 0.27f))
-        val r = s * 0.145f
-        val cx = s * 0.5f
-        val topY = s * 0.355f
-        val bottomY = s * 0.645f
-        val path = Path().apply {
-            // Upper bowl: from the upper right, round the top and left, down to the centre.
-            arcTo(Rect(cx - r, topY - r, cx + r, topY + r), -30f, -240f, true)
-            // Lower bowl: from the centre, round the right and bottom, to the lower left.
-            arcTo(Rect(cx - r, bottomY - r, cx + r, bottomY + r), -90f, 240f, false)
+        drawRoundRect(tile, cornerRadius = CornerRadius(s * 0.24f))
+        scale(s / 100f, pivot = Offset.Zero) {
+            drawPath(shapes[2], Color(0xFFFF9A1A))
+            drawPath(shapes[1], Brush.verticalGradient(listOf(BrandColors.Amberglow, Color(0xFFFF5A00)), startY = 38.33f, endY = 71.11f))
+            drawPath(shapes[0], Color.White)
         }
-        drawPath(path, trace, style = Stroke(width = s * 0.11f, cap = StrokeCap.Round))
-        val a = Math.toRadians(30.0)
-        val start = Offset(cx + r * cos(a).toFloat(), topY - r * sin(a).toFloat())
-        val end = Offset(cx - r * cos(a).toFloat(), bottomY + r * sin(a).toFloat())
-        drawCircle(node, radius = s * 0.068f, center = start)
-        drawCircle(node, radius = s * 0.068f, center = end)
     }
 }
 
 /**
- * Logo and name: "Sakshay" heavy, "Connect" lighter, in the text colour of the background.
- * [suffix] adds a word, e.g. "Delivery" for the rider app.
+ * Logo and name: "RABZO" in heavy italics with an orange Z, as in the logo. [suffix] adds a
+ * word, e.g. "Delivery" for the rider app.
  */
 @Composable
 fun Wordmark(
@@ -129,18 +112,18 @@ fun Wordmark(
     showMark: Boolean = true,
 ) {
     val ink = if (onDark) Color.White else BrandColors.Ink
+    val heavy = SpanStyle(color = ink, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showMark) BrandMark(size = markSize)
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Black)) { append("Sakshay") }
-                withStyle(SpanStyle(color = ink.copy(alpha = 0.78f), fontWeight = FontWeight.Medium)) { append(" Connect") }
-                if (suffix != null) {
-                    withStyle(SpanStyle(color = if (onDark) BrandColors.Yellow else ink.copy(alpha = 0.55f), fontWeight = FontWeight.SemiBold)) { append(" $suffix") }
-                }
+                withStyle(heavy) { append("RAB") }
+                withStyle(heavy.copy(color = BrandColors.Orange)) { append("Z") }
+                withStyle(heavy) { append("O") }
+                if (suffix != null) withStyle(SpanStyle(color = ink.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold)) { append("  $suffix") }
             },
             fontSize = textSize,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = 0.5.sp,
             maxLines = 1,
         )
     }
@@ -154,10 +137,10 @@ fun BrandSplash(subtitle: String = Brand.TAGLINE) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             BrandMark(size = 96.dp)
             Spacer(Modifier.height(22.dp))
-            Wordmark(textSize = 30.sp, onDark = true, showMark = false)
+            Wordmark(textSize = 38.sp, onDark = true, showMark = false)
             Text(subtitle, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleSmall, letterSpacing = 1.sp, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(48.dp))
-            CircularProgressIndicator(color = BrandColors.Yellow, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+            CircularProgressIndicator(color = BrandColors.Orange, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
         }
     }
 }
@@ -215,11 +198,11 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, action: Pair<Str
     }
 }
 
-/** Bottom bar tabs: a yellow pill behind the selected icon, its label in full contrast. */
+/** Bottom bar tabs: an orange pill behind the selected icon, its label in full contrast. */
 @Composable
 fun brandNavColors() = androidx.compose.material3.NavigationBarItemDefaults.colors(
     selectedIconColor = BrandColors.Ink,
-    indicatorColor = BrandColors.Yellow,
+    indicatorColor = BrandColors.Orange,
     selectedTextColor = MaterialTheme.colorScheme.onSurface,
     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -240,7 +223,7 @@ fun SignupHeader(title: String, subtitle: String, verifiedPhone: String? = null)
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                androidx.compose.material3.Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = BrandColors.Yellow, modifier = Modifier.size(16.dp))
+                androidx.compose.material3.Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = BrandColors.Orange, modifier = Modifier.size(16.dp))
                 Text("$verifiedPhone verified", style = MaterialTheme.typography.labelLarge, color = Color.White)
             }
         }
@@ -259,11 +242,11 @@ fun ChoiceCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
-    val border = if (selected) BrandColors.Yellow else scheme.outlineVariant
+    val border = if (selected) BrandColors.Orange else scheme.outlineVariant
     val fill = when {
         !selected -> scheme.surfaceContainerLow
-        dark -> BrandColors.Yellow.copy(alpha = 0.12f)
-        else -> Color(0xFFFFF8E1)
+        dark -> BrandColors.Orange.copy(alpha = 0.12f)
+        else -> Color(0xFFFFF3E8)
     }
     Column(
         modifier
@@ -274,7 +257,7 @@ fun ChoiceCard(
             .padding(14.dp),
     ) {
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) BrandColors.Yellow else scheme.surfaceContainerHighest),
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) BrandColors.Orange else scheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
             androidx.compose.material3.Icon(icon, contentDescription = null, tint = if (selected) BrandColors.Ink else scheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
@@ -307,12 +290,12 @@ fun ProfileHeader(name: String, role: String, contact: List<String>, badge: Stri
     val initials = name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
     BrandHero {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(60.dp).clip(RoundedCornerShape(50)).background(BrandColors.Yellow), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(60.dp).clip(RoundedCornerShape(50)).background(BrandColors.Orange), contentAlignment = Alignment.Center) {
                 Text(initials, color = BrandColors.Ink, fontWeight = FontWeight.Black, fontSize = 22.sp)
             }
             Column(Modifier.padding(start = 16.dp).weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
-                Text(role, style = MaterialTheme.typography.labelLarge, color = BrandColors.Yellow, modifier = Modifier.padding(top = 2.dp))
+                Text(role, style = MaterialTheme.typography.labelLarge, color = BrandColors.Orange, modifier = Modifier.padding(top = 2.dp))
                 contact.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), modifier = Modifier.padding(top = 2.dp)) }
             }
         }

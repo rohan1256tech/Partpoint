@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { wholesalerProfiles } from '../src/db/schema.js';
 import { computeInvoice, financialYear, taxMode, type InvoiceItemInput } from '../src/modules/invoices/invoice-calc.js';
 import { InvoicesService } from '../src/modules/invoices/invoices.js';
-import { api, catalogProduct, forward, supply, createTestApp, resetDb, signIn, type TestContext } from './helpers.js';
+import { api, catalogProduct, createTestApp, resetDb, signIn, type TestContext } from './helpers.js';
 
 const item = (lineTotalPaise: number, gstRateBps = 1800, qty = 1): InvoiceItemInput => ({
   productName: 'Part',
@@ -85,13 +85,13 @@ beforeEach(async () => {
   const categoryId = (await http.post('/v1/admin/categories', admin, { name: 'Displays' })).json().id;
   for (const [key, w] of [['w1', w1], ['w2', w2]] as const) {
     const { variantId } = await catalogProduct(http, admin, {
+      wholesalerId: w.id,
       categoryId,
       name: `Display ${key}`,
       hsnCode: '85177900',
       gstRateBps: 1800,
-      variants: [{ name: 'Black', mrpPaise: 150_000, pricePaise: 118_000 }],
+      variants: [{ name: 'Black', mrpPaise: 150_000, pricePaise: 118_000, stockQty: 100 }],
     });
-    await supply(http, w.token, variantId, 110_000, 100);
     variants[key] = variantId;
   }
   addressId = (
@@ -114,7 +114,6 @@ async function order(variant: string): Promise<string> {
   return (await http.post('/v1/orders', retailer.token, { addressId, idempotencyKey: `k-${Math.random()}` })).json().orders[0].id;
 }
 async function pack(id: string, token: string) {
-  await forward(http, admin, id, token === w1.token ? w1.id : w2.id);
   await http.post(`/v1/wholesaler/orders/${id}/accept`, token);
   expect((await http.post(`/v1/wholesaler/orders/${id}/pack`, token)).statusCode).toBe(200);
 }
@@ -134,9 +133,9 @@ describe('invoices', () => {
 
     const svc = new InvoicesService(t.db);
     const fy = financialYear(new Date());
-    expect((await svc.load('admin', '', a)).invoiceNumber).toBe(`SC${fy}-000001`);
-    expect((await svc.load('admin', '', b)).invoiceNumber).toBe(`SC${fy}-000002`);
-    expect((await svc.load('admin', '', c)).invoiceNumber).toBe(`SC${fy}-000001`); // its own series
+    expect((await svc.load('admin', '', a)).invoiceNumber).toBe(`RZ${fy}-000001`);
+    expect((await svc.load('admin', '', b)).invoiceNumber).toBe(`RZ${fy}-000002`);
+    expect((await svc.load('admin', '', c)).invoiceNumber).toBe(`RZ${fy}-000001`); // its own series
   });
 
   it('applies inter-state IGST and freezes the parties’ details', async () => {
@@ -170,7 +169,7 @@ describe('invoices', () => {
       const res = await http.get(url, token);
       expect(res.statusCode).toBe(200);
       expect(res.headers['content-type']).toBe('application/pdf');
-      expect(res.headers['content-disposition']).toMatch(/^inline; filename="invoice-SC\d{4}-000001\.pdf"$/);
+      expect(res.headers['content-disposition']).toMatch(/^inline; filename="invoice-RZ\d{4}-000001\.pdf"$/);
       expect(res.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
       expect(res.rawPayload.subarray(-6).toString()).toContain('%%EOF');
     }

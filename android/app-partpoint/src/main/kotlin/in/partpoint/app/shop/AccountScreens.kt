@@ -86,7 +86,7 @@ fun AccountScreen(me: Me, onOrders: () -> Unit, onPayLater: () -> Unit, onAddres
             ProfileHeader(me.name, "Retailer", listOfNotNull(me.phone?.let { "+91 ${PhoneNumber.display(it)}" }, me.email), badge = "Verified business")
             MenuCard {
                 MenuRow(Icons.Outlined.Receipt, "My orders", "Track orders and download GST invoices", onOrders)
-                MenuRow(Icons.Outlined.Schedule, "Pay Later", "Your credit, bills and due dates", onPayLater)
+                MenuRow(Icons.Outlined.Schedule, "Settle Later", "Your paired shops, limits and due dates", onPayLater)
                 MenuRow(Icons.Outlined.LocationOn, "Saved addresses", "Where we deliver your parts", onAddresses)
                 MenuRow(Icons.Outlined.FavoriteBorder, "Wishlist", "Parts you saved for later", onWishlist)
             }
@@ -120,7 +120,7 @@ class AddressesViewModel @Inject constructor(private val api: ShopApi) : Loading
     suspend fun makeDefault(a: Address) = save(a.id, a.toInput().copy(isDefault = true))
 }
 
-fun Address.toInput() = AddressInput(label, contactName, contactPhone, line1, line2, landmark, city, state, pincode, isDefault)
+fun Address.toInput() = AddressInput(label, contactName, contactPhone, line1, line2, landmark, city, state, pincode, latitude, longitude, isDefault)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,6 +165,7 @@ fun AddressesScreen(onBack: () -> Unit, vm: AddressesViewModel = hiltViewModel()
                                 "${a.contactName} · ${a.contactPhone}",
                                 detail = a.oneLine(),
                             )
+                            if (!a.hasLocation) `in`.partpoint.app.ShopLocationField(null) { at -> vm.save(a.id, a.toInput().copy(latitude = at.latitude, longitude = at.longitude)) }
                             Row {
                                 TextButton(onClick = { editing = a.id }) { Text("Edit") }
                                 if (!a.isDefault) TextButton(onClick = { act { vm.makeDefault(a) } }) { Text("Make default") }
@@ -216,6 +217,7 @@ class WishlistViewModel @Inject constructor(private val api: ShopApi) : LoadingV
 fun WishlistScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: WishlistViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.reload() }
+    `in`.partpoint.core.auth.push.RefreshOnOrderPush(intervalMs = 60_000) { vm.reload() }
     Scaffold(
         topBar = {
             TopAppBar(

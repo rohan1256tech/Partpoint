@@ -25,10 +25,11 @@ import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { CreditAccount, CreditPayment, Page, PayLaterBill, PayLaterTotals, UserListItem } from '../../api/types';
 import { PayLaterBadge } from '../orders/PayLaterInfo';
-import { date, dateTime, humanize, istToday, rupees } from '../../lib/format';
+import { date, dateTime, humanize, istToday, units } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
 const REFRESH = [['pay-later'], ['orders'], ['order']];
+const methodLabel = (m: string) => (m === 'upi' ? 'UPI' : m === 'cash' ? 'In hand' : humanize(m));
 const toPaise = (v: string | number) => Math.round(Number(v) * 100);
 
 function Total({ label, paise, color }: { label: string; paise: number; color?: string }) {
@@ -38,15 +39,18 @@ function Total({ label, paise, color }: { label: string; paise: number; color?: 
         {label}
       </Text>
       <Text fz={26} fw={800} c={paise > 0 ? color : undefined}>
-        {rupees(paise)}
+        {units(paise)}
       </Text>
     </Paper>
   );
 }
 
-/** Retailers' Pay Later credit, bills and payments. Retailers owe the money to Sakshay Connect. */
+/**
+ * Which retailers and shops are paired. A paired retailer can settle on delivery through the rider and,
+ * when a limit is set, settle later. The units are owed to the shop, not to Rabzo.
+ */
 export function PayLaterPage() {
-  const [tab, setTab] = useState<'bills' | 'accounts'>('bills');
+  const [tab, setTab] = useState<'bills' | 'accounts'>('accounts');
   const [editing, setEditing] = useState<CreditAccount | 'new' | null>(null);
   const accounts = useQuery({
     queryKey: ['pay-later', 'accounts'],
@@ -60,13 +64,13 @@ export function PayLaterPage() {
   return (
     <Stack>
       <Group justify="space-between">
-        <Title order={2}>Pay Later</Title>
+        <Title order={2}>Shop pairs</Title>
         <Button leftSection={<IconPlus size={16} />} onClick={() => setEditing('new')}>
-          New account
+          New pair
         </Button>
       </Group>
       <SimpleGrid cols={{ base: 1, sm: 3 }}>
-        <Total label="Owed by retailers (all orders)" paise={totals.owedPaise} />
+        <Total label="Settle Later, all orders" paise={totals.owedPaise} />
         <Total label="Delivered, not yet due" paise={totals.duePaise} />
         <Total label="Overdue" paise={totals.overduePaise} color="red" />
       </SimpleGrid>
@@ -75,8 +79,8 @@ export function PayLaterPage() {
         value={tab}
         onChange={(v) => setTab(v as typeof tab)}
         data={[
-          { value: 'bills', label: 'Bills and payments' },
-          { value: 'accounts', label: `Accounts (${items.length})` },
+          { value: 'accounts', label: `Pairs (${items.length})` },
+          { value: 'bills', label: 'Settle Later bills' },
         ]}
       />
       {tab === 'bills' ? <Bills accounts={items} /> : <Accounts items={items} onEdit={setEditing} />}
@@ -87,7 +91,7 @@ export function PayLaterPage() {
 
 function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: CreditAccount) => void }) {
   if (items.length === 0) {
-    return <Alert color="blue">No accounts yet. Link a retailer to a wholesaler to let them use Pay Later.</Alert>;
+    return <Alert color="blue">No pairs yet. Pair a retailer with a shop to let them settle on delivery, or later up to a limit. Others can still order and settle directly with the shop.</Alert>;
   }
   return (
     <Table.ScrollContainer minWidth={800}>
@@ -96,9 +100,10 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
           <Table.Tr>
             <Table.Th>Retailer</Table.Th>
             <Table.Th>Wholesaler</Table.Th>
-            <Table.Th>Credit used</Table.Th>
+            <Table.Th>On delivery</Table.Th>
+            <Table.Th>Settle Later used</Table.Th>
             <Table.Th ta="right">Overdue</Table.Th>
-            <Table.Th>Days to pay</Table.Th>
+            <Table.Th>Days</Table.Th>
             <Table.Th>Status</Table.Th>
             <Table.Th />
           </Table.Tr>
@@ -108,9 +113,20 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
             <Table.Tr key={a.id}>
               <Table.Td fw={600}>{a.retailer.shopName}</Table.Td>
               <Table.Td>{a.wholesaler.businessName}</Table.Td>
+              <Table.Td>
+                <Badge variant="light" color={a.onDelivery ? 'green' : 'gray'}>
+                  {a.onDelivery ? 'Yes' : 'No'}
+                </Badge>
+              </Table.Td>
               <Table.Td miw={180}>
+                {a.creditLimitPaise === 0 && a.usedPaise === 0 ? (
+                  <Text size="sm" c="dimmed">
+                    Off
+                  </Text>
+                ) : (
+                  <>
                 <Text size="sm">
-                  {rupees(a.usedPaise)} of {rupees(a.creditLimitPaise)}
+                  {units(a.usedPaise)} of {units(a.creditLimitPaise)}
                 </Text>
                 <Progress
                   size="sm"
@@ -118,9 +134,11 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
                   value={a.creditLimitPaise ? Math.min(100, (a.usedPaise / a.creditLimitPaise) * 100) : 100}
                   color={a.usedPaise >= a.creditLimitPaise ? 'red' : 'teal'}
                 />
+                  </>
+                )}
               </Table.Td>
               <Table.Td ta="right" c={a.overduePaise > 0 ? 'red' : 'dimmed'}>
-                {rupees(a.overduePaise)}
+                {units(a.overduePaise)}
               </Table.Td>
               <Table.Td>{a.dueDays}</Table.Td>
               <Table.Td>
@@ -170,25 +188,26 @@ function UserPicker({ role, value, onChange }: { role: 'retailer' | 'wholesaler'
 function AccountModal({ account, onClose }: { account: CreditAccount | null; onClose: () => void }) {
   const [retailerId, setRetailerId] = useState<string | null>(null);
   const [wholesalerId, setWholesalerId] = useState<string | null>(null);
-  const [limit, setLimit] = useState<string | number>(account ? account.creditLimitPaise / 100 : '');
+  const [limit, setLimit] = useState<string | number>(account ? account.creditLimitPaise / 100 : 0);
   const [days, setDays] = useState<string | number>(account?.dueDays ?? 15);
+  const [onDelivery, setOnDelivery] = useState(account?.onDelivery ?? true);
   const [active, setActive] = useState(account?.isActive ?? true);
 
   const save = useAction({
     run: () => {
-      const terms = { creditLimitPaise: toPaise(limit), dueDays: Number(days) };
+      const terms = { creditLimitPaise: toPaise(limit), dueDays: Number(days), onDelivery };
       return account
         ? api.patch(`/v1/admin/pay-later/accounts/${account.id}`, { ...terms, isActive: active })
         : api.post('/v1/admin/pay-later/accounts', { retailerId, wholesalerId, ...terms });
     },
-    success: account ? 'Account updated' : 'Account created',
+    success: account ? 'Pair updated' : 'Pair created',
     invalidate: REFRESH,
     onDone: onClose,
   });
-  const ready = limit !== '' && (account ? Number(limit) >= 0 : Number(limit) >= 1) && Number(days) >= 1 && (account || (retailerId && wholesalerId));
+  const ready = limit !== '' && Number(limit) >= 0 && Number(days) >= 1 && (account || (retailerId && wholesalerId));
 
   return (
-    <Modal opened onClose={onClose} title={account ? `${account.retailer.shopName} and ${account.wholesaler.businessName}` : 'New Pay Later account'}>
+    <Modal opened onClose={onClose} title={account ? `${account.retailer.shopName} and ${account.wholesaler.businessName}` : 'New pair'}>
       <Stack>
         {!account && (
           <>
@@ -196,9 +215,15 @@ function AccountModal({ account, onClose }: { account: CreditAccount | null; onC
             <UserPicker role="wholesaler" value={wholesalerId} onChange={setWholesalerId} />
           </>
         )}
-        <NumberInput label="Credit limit" prefix="₹" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
+        <Switch
+          label="Settle on delivery"
+          description="The rider collects the units at the door and hands them to the shop."
+          checked={onDelivery}
+          onChange={(e) => setOnDelivery(e.currentTarget.checked)}
+        />
+        <NumberInput label="Settle Later limit" description="The most this retailer can owe the shop at one time. 0 = no settling later." suffix=" units" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
         <NumberInput
-          label="Days to pay after delivery"
+          label="Days to settle after delivery"
           description="For new orders. Existing bills keep their due dates."
           min={1}
           max={365}
@@ -238,15 +263,15 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
           value={state}
           onChange={setState}
           data={[
-            { value: 'open', label: 'Unpaid' },
+            { value: 'open', label: 'Open' },
             { value: 'overdue', label: 'Overdue' },
-            { value: 'paid', label: 'Paid' },
+            { value: 'paid', label: 'Settled' },
             { value: 'all', label: 'All' },
           ]}
         />
         <Select
-          placeholder="All accounts"
-          aria-label="Account"
+          placeholder="All pairs"
+          aria-label="Pair"
           searchable
           clearable
           w={320}
@@ -258,7 +283,7 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
       {bills.error && <Alert color="red">{errorMessage(bills.error)}</Alert>}
       {bills.isLoading && <Loader />}
       {bills.data?.items.length === 0 && <Alert color="blue">No bills here.</Alert>}
-      {bills.data?.hasMore && <Alert color="orange">Only the first 500 bills are shown. Choose an account to see the rest. The totals above include every bill.</Alert>}
+      {bills.data?.hasMore && <Alert color="orange">Only the first 500 bills are shown. Choose a pair to see the rest. The totals above include every bill.</Alert>}
       {!!bills.data?.items.length && (
         <Table.ScrollContainer minWidth={900}>
           <Table verticalSpacing="xs">
@@ -268,7 +293,7 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
                 <Table.Th>Retailer</Table.Th>
                 <Table.Th>Wholesaler</Table.Th>
                 <Table.Th ta="right">Total</Table.Th>
-                <Table.Th ta="right">Left to pay</Table.Th>
+                <Table.Th ta="right">Left</Table.Th>
                 <Table.Th>Due</Table.Th>
                 <Table.Th>Status</Table.Th>
                 <Table.Th />
@@ -282,9 +307,9 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
                   </Table.Td>
                   <Table.Td>{b.retailer.shopName}</Table.Td>
                   <Table.Td>{b.wholesaler?.businessName ?? '—'}</Table.Td>
-                  <Table.Td ta="right">{rupees(b.totalPaise)}</Table.Td>
+                  <Table.Td ta="right">{units(b.totalPaise)}</Table.Td>
                   <Table.Td ta="right" fw={600}>
-                    {rupees(b.remainingPaise)}
+                    {units(b.remainingPaise)}
                   </Table.Td>
                   <Table.Td>{b.dueAt ? date(b.dueAt) : `${b.dueDays} days after delivery`}</Table.Td>
                   <Table.Td>
@@ -292,7 +317,7 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
                   </Table.Td>
                   <Table.Td>
                     <Button size="xs" variant="default" onClick={() => setOpen(b)}>
-                      Payments
+                      Receipts
                     </Button>
                   </Table.Td>
                 </Table.Tr>
@@ -338,13 +363,13 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
         paidAt: day === istToday() ? undefined : `${day}T12:00:00+05:30`,
         idempotencyKey: key,
       }),
-    success: 'Payment recorded',
+    success: 'Receipt recorded',
     invalidate: REFRESH,
     onDone: done,
   });
   const voidPayment = useAction({
     run: (id: string) => api.post<PayLaterBill>(`/v1/admin/pay-later/payments/${id}/void`, { reason }),
-    success: 'Payment cancelled',
+    success: 'Receipt cancelled',
     invalidate: REFRESH,
     onDone: done,
   });
@@ -357,7 +382,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
         <Group>
           <PayLaterBadge state={bill.state} />
           <Text size="sm">
-            {rupees(bill.paidPaise)} paid of {rupees(bill.totalPaise)}. <b>{rupees(bill.remainingPaise)} left.</b>
+            {units(bill.paidPaise)} settled of {units(bill.totalPaise)}. <b>{units(bill.remainingPaise)} left.</b>
           </Text>
         </Group>
 
@@ -367,7 +392,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
             <Group justify="space-between">
               <div>
                 <Text fw={600} td={p.voidedAt ? 'line-through' : undefined}>
-                  {rupees(p.amountPaise)} · {humanize(p.method)}
+                  {units(p.amountPaise)} · {methodLabel(p.method)}
                 </Text>
                 <Text size="xs" c="dimmed">
                   {dateTime(p.paidAt)}
@@ -381,15 +406,15 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
               </div>
               {!p.voidedAt && voiding !== p.id && (
                 <Button size="xs" variant="subtle" color="red" onClick={() => setVoiding(p.id)}>
-                  Cancel payment
+                  Cancel receipt
                 </Button>
               )}
             </Group>
             {voiding === p.id && (
               <Group mt="sm" align="flex-end">
-                <TextInput flex={1} label="Why is this payment wrong?" maxLength={500} value={reason} onChange={(e) => setReason(e.currentTarget.value)} />
+                <TextInput flex={1} label="Why is this receipt wrong?" maxLength={500} value={reason} onChange={(e) => setReason(e.currentTarget.value)} />
                 <Button color="red" disabled={!reason.trim()} loading={voidPayment.isPending} onClick={() => voidPayment.mutate(p.id)}>
-                  Cancel payment
+                  Cancel receipt
                 </Button>
                 <Button variant="default" onClick={() => setVoiding(null)}>
                   Keep
@@ -399,27 +424,27 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
           </Paper>
         ))}
 
-        {!delivered && bill.state !== 'cancelled' && <Alert color="blue">You can record payments once the order is delivered.</Alert>}
+        {!delivered && bill.state !== 'cancelled' && <Alert color="blue">You can record receipts once the order is delivered.</Alert>}
         {delivered && bill.remainingPaise > 0 && (
           <>
             <Group grow>
               <NumberInput
-                label="Amount received"
-                prefix="₹"
+                label="Received by the shop"
+                suffix=" units"
                 min={0}
                 decimalScale={2}
                 thousandSeparator=","
                 thousandsGroupStyle="lakh"
                 value={amount}
                 onChange={setAmount}
-                error={paise > bill.remainingPaise ? 'More than is left to pay' : undefined}
+                error={paise > bill.remainingPaise ? 'More than is left' : undefined}
               />
               <Select
-                label="Paid by"
+                label="Received by"
                 allowDeselect={false}
                 value={method}
                 onChange={(v) => setMethod(v ?? 'upi')}
-                data={['upi', 'cash', 'bank_transfer', 'cheque', 'other'].map((m) => ({ value: m, label: m === 'upi' ? 'UPI' : humanize(m) }))}
+                data={['upi', 'cash', 'bank_transfer', 'cheque', 'other'].map((m) => ({ value: m, label: methodLabel(m) }))}
               />
             </Group>
             <Group grow>
@@ -427,7 +452,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
               <TextInput label="Received on" type="date" max={istToday()} value={day} onChange={(e) => setDay(e.currentTarget.value)} />
             </Group>
             <Button disabled={!(paise > 0) || paise > bill.remainingPaise || !day || day > istToday()} loading={record.isPending} onClick={() => record.mutate(undefined)}>
-              Record payment
+              Record receipt
             </Button>
           </>
         )}

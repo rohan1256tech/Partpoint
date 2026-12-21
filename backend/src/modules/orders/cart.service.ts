@@ -1,10 +1,10 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
-import { cartItems } from '../../db/schema.js';
+import { cartItems, creditAccounts } from '../../db/schema.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import type { Storage } from '../../lib/storage.js';
 import { unitPriceFor, type Slab } from '../catalog/pricing.js';
-import { availableStock, publicProductFilters, publicProductJoins } from '../catalog/visibility.js';
+import { publicProductFilters, publicProductJoins } from '../catalog/visibility.js';
 import type { SettingsService } from '../settings/settings.service.js';
 import type { CouponsService } from './coupons.service.js';
 import { orderTotals } from './pricing.js';
@@ -20,7 +20,10 @@ export interface VariantLine {
   variantName: string;
   mrpPaise: number;
   pricePaise: number;
-  /** Units buyers can order now, across all suppliers. */
+  /** Whose shop it is in. */
+  shopId: string | null;
+  shopName: string;
+  /** Pieces that can be ordered now. */
   stockQty: number;
   minOrderQty: number;
   slabs: Slab[];
@@ -36,6 +39,8 @@ export interface VariantLine {
 export type LineIssue = 'UNAVAILABLE' | 'BELOW_MIN_QTY' | 'OUT_OF_STOCK';
 
 export interface CartLine {
+  shopId: string | null;
+  shopName: string;
   variantId: string;
   productId: string;
   productName: string;
@@ -50,9 +55,23 @@ export interface CartLine {
   issue: LineIssue | null;
 }
 
-/** Everything is bought from Partpoint: one list, one order. */
+/** The part of the cart that belongs to one wholesaler's shop. Each shop is ordered from separately. */
+export interface CartShop {
+  id: string;
+  name: string;
+  itemCount: number;
+  subtotalPaise: number;
+  /** Below the smallest order value, which applies to each shop. */
+  belowMinOrder: boolean;
+  canCheckout: boolean;
+  /** The rider may collect the amount: the admin paired this retailer with the shop. */
+  onDelivery: boolean;
+}
+
+/** The whole cart, or only one shop's part of it when asked for with a shop id. */
 export interface Cart {
   lines: CartLine[];
+  shops: CartShop[];
   itemCount: number;
   subtotalPaise: number;
   discountPaise: number;
@@ -61,9 +80,9 @@ export interface Cart {
   coupon: { code: string; discountPaise: number } | null;
   couponError: string | null;
   minOrderPaise: number;
-  /** Below the platform minimum order value. */
+  /** Some shop's part is below the smallest order value. */
   belowMinOrder: boolean;
-  /** True when every line can be ordered as it is. */
+  /** One shop, and every line of it can be ordered as it is. */
   canCheckout: boolean;
 }
 
@@ -81,6 +100,8 @@ export async function loadVariantLines(db: Executor, variantIds: readonly string
     price_paise: string;
     stock_qty: string;
     min_order_qty: number;
+    shop_id: string | null;
+    shop_name: string | null;
     slabs: Slab[];
     product_id: string;
     product_name: string;
@@ -90,7 +111,8 @@ export async function loadVariantLines(db: Executor, variantIds: readonly string
     available: boolean;
   }>(sql`
     SELECT v.id AS variant_id, v.name AS variant_name, v.mrp_paise, v.price_paise,
-           ${availableStock(sql`v.id`)} AS stock_qty, v.min_order_qty,
+           v.stock_qty, v.min_order_qty, p.wholesaler_id AS shop_id,
+           (SELECT w.business_name FROM wholesaler_profiles w WHERE w.user_id = p.wholesaler_id) AS shop_name,
            COALESCE((SELECT json_agg(json_build_object('minQty', s.min_qty, 'pricePaise', s.price_paise))
                      FROM price_slabs s WHERE s.variant_id = v.id), '[]'::json) AS slabs,
            p.id AS product_id, p.name AS product_name, p.hsn_code, p.gst_rate_bps,
@@ -110,6 +132,8 @@ export async function loadVariantLines(db: Executor, variantIds: readonly string
         variantName: r.variant_name,
         mrpPaise: Number(r.mrp_paise),
         pricePaise: Number(r.price_paise),
+        shopId: r.shop_id,
+        shopName: r.shop_name ?? '',
         stockQty: Number(r.stock_qty),
         minOrderQty: r.min_order_qty,
         slabs: r.slabs.map((s) => ({ minQty: Number(s.minQty), pricePaise: Number(s.pricePaise) })),
@@ -132,8 +156,8 @@ export class CartService {
     private readonly coupons: CouponsService,
   ) {}
 
-  async get(retailerId: string, couponCode?: string): Promise<Cart> {
-    return this.build(this.db, retailerId, couponCode);
+  async get(retailerId: string, couponCode?: string, shopId?: string): Promise<Cart> {
+    return this.build(this.db, retailerId, couponCode, shopId);
   }
 
   async setQty(retailerId: string, variantId: string, qty: number): Promise<Cart> {
@@ -168,11 +192,24 @@ export class CartService {
     await this.db.delete(cartItems).where(eq(cartItems.userId, retailerId));
   }
 
+  private async onDeliveryShops(db: Pick<Database, 'select'>, retailerId: string): Promise<Set<string>> {
+    const rows = await db
+      .select({ id: creditAccounts.wholesalerId })
+      .from(creditAccounts)
+      .where(and(eq(creditAccounts.retailerId, retailerId), eq(creditAccounts.isActive, true), eq(creditAccounts.onDelivery, true)));
+    return new Set(rows.map((r) => r.id));
+  }
+
   /**
    * Prices the cart. Order placement calls this inside its transaction (after locking the
    * variants), so the cart the retailer sees and the order use exactly the same rules.
    */
-  async build(db: Pick<Database, 'select' | 'execute'>, retailerId: string, couponCode?: string): Promise<Cart> {
+  async build(
+    db: Pick<Database, 'select' | 'execute'>,
+    retailerId: string,
+    couponCode?: string,
+    shopId?: string,
+  ): Promise<Cart> {
     const items = await db
       .select({ variantId: cartItems.variantId, qty: cartItems.qty })
       .from(cartItems)
@@ -188,6 +225,7 @@ export class CartService {
     for (const item of items) {
       const v = variants.get(item.variantId);
       if (!v) continue; // variant deleted; cascades remove it shortly
+      if (shopId && v.shopId !== shopId) continue;
       const unit = unitPriceFor(v, item.qty);
       const issue: LineIssue | null = !v.available
         ? 'UNAVAILABLE'
@@ -197,6 +235,8 @@ export class CartService {
             ? 'OUT_OF_STOCK'
             : null;
       lines.push({
+        shopId: v.shopId,
+        shopName: v.shopName,
         variantId: v.variantId,
         productId: v.productId,
         productName: v.productName,
@@ -212,21 +252,40 @@ export class CartService {
       });
     }
 
-    // Only orderable lines count towards money.
-    const subtotalPaise = lines.filter((l) => !l.issue).reduce((sum, l) => sum + l.lineTotalPaise, 0);
+    const onDelivery = await this.onDeliveryShops(db, retailerId);
+    const shops: CartShop[] = [...new Set(lines.map((l) => l.shopId))]
+      .filter((id): id is string => id !== null)
+      .map((id) => {
+        const own = lines.filter((l) => l.shopId === id);
+        // Only orderable lines count.
+        const subtotal = own.filter((l) => !l.issue).reduce((sum, l) => sum + l.lineTotalPaise, 0);
+        const below = subtotal < settings.minOrderPaise;
+        return {
+          id,
+          name: own[0]?.shopName ?? '',
+          itemCount: own.length,
+          subtotalPaise: subtotal,
+          belowMinOrder: subtotal > 0 && below,
+          canCheckout: own.every((l) => !l.issue) && !below,
+          onDelivery: onDelivery.has(id),
+        };
+      });
+    const subtotalPaise = shops.reduce((sum, s) => sum + s.subtotalPaise, 0);
 
     let coupon: Cart['coupon'] = null;
     let couponError: string | null = null;
-    if (couponCode) {
+    if (couponCode && shops.length > 1) {
+      couponError = 'Open one shop\'s order to use a coupon';
+    } else if (couponCode) {
       const result = await this.coupons.evaluate(db, couponCode, retailerId, subtotalPaise);
       if (result.ok) coupon = { code: result.code, discountPaise: result.discountPaise };
       else couponError = result.error;
     }
 
-    const totals = orderTotals(subtotalPaise, coupon?.discountPaise ?? 0, subtotalPaise > 0 ? settings.deliveryFeePaise : 0);
-    const belowMinOrder = subtotalPaise > 0 && subtotalPaise < settings.minOrderPaise;
+    const totals = orderTotals(subtotalPaise, coupon?.discountPaise ?? 0, settings.deliveryFeePaise * shops.filter((s) => s.subtotalPaise > 0).length);
     return {
       lines,
+      shops,
       itemCount: lines.length,
       subtotalPaise,
       discountPaise: totals.discountPaise,
@@ -235,8 +294,8 @@ export class CartService {
       coupon,
       couponError,
       minOrderPaise: settings.minOrderPaise,
-      belowMinOrder,
-      canCheckout: lines.length > 0 && lines.every((l) => !l.issue) && !belowMinOrder,
+      belowMinOrder: shops.some((s) => s.belowMinOrder),
+      canCheckout: shops.length === 1 && lines.every((l) => !l.issue) && !!shops[0]?.canCheckout,
     };
   }
 }

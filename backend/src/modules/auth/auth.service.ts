@@ -377,13 +377,15 @@ export class AuthService {
               city: profile.city,
               state: profile.state,
               pincode: profile.pincode,
+              latitude: profile.latitude ?? null,
+              longitude: profile.longitude ?? null,
             });
             break;
           case 'delivery':
             await tx.insert(deliveryProfiles).values({
               userId: user.id,
-              vehicleType: profile.vehicleType ?? null,
-              vehicleNumber: profile.vehicleNumber ?? null,
+              vehicleType: profile.vehicleType,
+              vehicleNumber: profile.vehicleNumber,
             });
             break;
         }
@@ -413,9 +415,9 @@ export class AuthService {
     }
     if (!code) return;
     const otpCode = code;
-    const subject = purpose === 'verify_email' ? 'Verify your Sakshay Connect email' : 'Reset your Sakshay Connect password';
+    const subject = purpose === 'verify_email' ? 'Verify your Rabzo email' : 'Reset your Rabzo password';
     const body =
-      `Your Sakshay Connect code is ${otpCode}. It expires in 5 minutes.\n\n` +
+      `Your Rabzo code is ${otpCode}. It expires in 5 minutes.\n\n` +
       'If you did not request this, you can ignore this email.';
     await this.deliver(() => this.messaging.mail.send(email, subject, body));
   }

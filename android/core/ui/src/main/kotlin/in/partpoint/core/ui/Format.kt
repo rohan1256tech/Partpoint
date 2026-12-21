@@ -18,15 +18,19 @@ private fun groupIndian(n: Long): String {
     return "$rest,$last3"
 }
 
-/** Paise → "₹1,23,456.50"; whole rupees drop the ".00" unless [alwaysDecimals]. */
-fun rupees(paise: Long, alwaysDecimals: Boolean = false): String {
+/** Paise → "1,23,456.50" as a bare number of units; whole units drop the ".00". */
+fun unitsNumber(paise: Long): String {
     val sign = if (paise < 0) "−" else ""
     val abs = kotlin.math.abs(paise)
-    val r = abs / 100
     val p = abs % 100
-    val decimals = if (p != 0L || alwaysDecimals) ".%02d".format(p) else ""
-    return "$sign₹${groupIndian(r)}$decimals"
+    return sign + groupIndian(abs / 100) + if (p != 0L) ".%02d".format(p) else ""
 }
+
+/** Amounts are shown to people as units; 1 unit = ₹1. Only GST invoices use rupees. */
+fun units(paise: Long): String = unitsNumber(paise) + if (paise == 100L) " unit" else " units"
+
+/** "3.2 km away"; under a kilometre in metres. */
+fun distance(km: Double): String = if (km < 1) "${((km * 100).toInt() * 10).coerceAtLeast(10)} m" else "%.1f km".format(km)
 
 /** "26 Nov 2026, 7:06 PM" in India time. */
 fun dateTime(iso: String): String = runCatching { DATE_TIME.format(Instant.parse(iso).atZone(IST)) }.getOrDefault(iso)
