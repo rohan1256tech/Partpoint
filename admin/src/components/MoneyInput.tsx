@@ -2,11 +2,11 @@ import { NumberInput, type NumberInputProps } from '@mantine/core';
 
 type Base = Omit<NumberInputProps, 'value' | 'onChange'>;
 
-/** Edit an amount in units; the value in and out is integer paise (as the API stores money). */
-export function UnitsInput({ paise, onPaise, ...props }: Base & { paise: number | null; onPaise: (p: number | null) => void }) {
+/** Edit an amount in points; the value in and out is integer paise (as the API stores money). */
+export function PointsInput({ paise, onPaise, ...props }: Base & { paise: number | null; onPaise: (p: number | null) => void }) {
   return (
     <NumberInput
-      suffix=" units"
+      suffix=" points"
       decimalScale={2}
       thousandSeparator=","
       thousandsGroupStyle="lakh"

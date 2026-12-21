@@ -321,9 +321,9 @@ private fun PromoCard(onShops: () -> Unit) {
                 ),
             )
             Column(Modifier.padding(18.dp).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
-                Text("WHOLESALE RATES", style = MaterialTheme.typography.labelSmall, color = BrandColors.Orange, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+                Text("WHOLESALE SHOPS", style = MaterialTheme.typography.labelSmall, color = BrandColors.Orange, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
                 Text("Mobile spare parts\nfor your repair shop", style = MaterialTheme.typography.titleLarge, color = Color.White, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 6.dp))
-                Text("Straight from the wholesaler · GST invoice · fast delivery", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(top = 6.dp))
+                Text("Straight from the wholesaler · fast delivery", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(top = 6.dp))
                 Surface(shape = RoundedCornerShape(10.dp), color = BrandColors.Orange, modifier = Modifier.padding(top = 12.dp)) {
                     Text("Visit the shops", color = BrandColors.Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
                 }

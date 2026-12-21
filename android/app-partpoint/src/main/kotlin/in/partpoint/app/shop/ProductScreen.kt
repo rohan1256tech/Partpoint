@@ -84,7 +84,7 @@ import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.date
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -202,7 +202,6 @@ private fun ProductBody(
                 }
                 if (selected != null) {
                     PriceLine(selected.unitPriceAt(qty), selected.mrpPaise, large = true)
-                    Text("Rate includes GST (${p.gstRateBps / 100}%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 p.shop?.let { shop ->
@@ -220,7 +219,7 @@ private fun ProductBody(
                             FilterChip(
                                 selected = v.id == selectedId,
                                 onClick = { selectedId = v.id },
-                                label = { Text("${v.name} · ${units(v.pricePaise)}") },
+                                label = { Text("${v.name} · ${points(v.pricePaise)}") },
                                 enabled = v.stockQty > 0,
                             )
                         }
@@ -234,7 +233,7 @@ private fun ProductBody(
                 // Three promises, side by side, like the big marketplaces.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     TrustBadge(Icons.Outlined.Verified, "Packed by the shop", Modifier.weight(1f))
-                    TrustBadge(Icons.Outlined.Receipt, "GST invoice included", Modifier.weight(1f))
+                    TrustBadge(Icons.Outlined.Storefront, "Checked by Rabzo", Modifier.weight(1f))
                     TrustBadge(Icons.Outlined.LocalShipping, "Delivered by Rabzo riders", Modifier.weight(1f))
                 }
 
@@ -244,7 +243,6 @@ private fun ProductBody(
                             p.partNumber?.let { "Part number" to it },
                             p.brand?.let { "Brand" to it.name },
                             "Category" to p.category.name,
-                            p.hsnCode?.let { "HSN code" to it },
                         )
                         details.forEach { (k, v) ->
                             Row {
@@ -317,8 +315,8 @@ private fun ProductBody(
                             when {
                                 selected.stockQty <= 0 -> "Out of stock"
                                 inCart > 0 && qty == inCart -> "In cart"
-                                inCart > 0 -> "Update cart · ${units(selected.unitPriceAt(qty) * qty)}"
-                                else -> "Add · ${units(selected.unitPriceAt(qty) * qty)}"
+                                inCart > 0 -> "Update cart · ${points(selected.unitPriceAt(qty) * qty)}"
+                                else -> "Add · ${points(selected.unitPriceAt(qty) * qty)}"
                             },
                         )
                     }
@@ -337,9 +335,14 @@ private fun Gallery(urls: List<String>, fallback: androidx.compose.ui.graphics.v
         return
     }
     val pager = rememberPagerState { urls.size }
+    var open by remember { mutableStateOf<Int?>(null) }
+    open?.let { `in`.partpoint.core.ui.PhotoViewer(urls, it) { open = null } }
     Box {
         HorizontalPager(state = pager) { i ->
-            RemoteImage(urls[i], Modifier.fillMaxWidth().aspectRatio(1.3f), corner = 0.dp, contentScale = androidx.compose.ui.layout.ContentScale.Fit, fallback = fallback)
+            RemoteImage(urls[i], Modifier.fillMaxWidth().clickable(onClickLabel = "View larger") { open = i }.aspectRatio(1.3f), corner = 0.dp, contentScale = androidx.compose.ui.layout.ContentScale.Fit, fallback = fallback)
+        }
+        Surface(color = Color.Black.copy(alpha = 0.55f), shape = RoundedCornerShape(50), modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+            Text("Tap to zoom", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
         }
         if (urls.size > 1) {
             Surface(
@@ -359,7 +362,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
     val tiers = listOf(v.minOrderQty to v.pricePaise) + v.slabs.sortedBy { it.minQty }.map { it.minQty to it.pricePaise }
     val reached = tiers.lastOrNull { qty >= it.first }?.first
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-        Text("Buy more, lower rate", style = MaterialTheme.typography.titleSmall)
+        Text("Buy more, fewer points each", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tiers.forEach { (minQty, price) ->
                 val active = minQty == reached
@@ -370,7 +373,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(units(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(points(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("$minQty+ pcs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

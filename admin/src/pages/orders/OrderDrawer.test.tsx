@@ -64,13 +64,13 @@ beforeEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('OrderDrawer', () => {
-  it('offers assignment, cancellation and the invoice for a packed order', async () => {
+  it('offers assignment, and cancellation, and no invoice, for a packed order', async () => {
     show(base);
     expect(await screen.findByText('Order RZ-20261126-000001')).toBeInTheDocument();
     expect(screen.getByText('Assign a rider')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /cancel order/i })).toBeDisabled(); // until a reason is typed
-    expect(screen.getByRole('button', { name: /gst invoice/i })).toBeInTheDocument();
-    expect(screen.getByText('50 units')).toBeInTheDocument(); // commission
+    expect(screen.queryByText(/gst|invoice/i)).not.toBeInTheDocument();
+    expect(screen.getByText('50 points')).toBeInTheDocument(); // commission
     expect(document.body.textContent).not.toContain('₹');
   });
 
@@ -81,7 +81,7 @@ describe('OrderDrawer', () => {
     expect(screen.queryByText('Assign a rider')).not.toBeInTheDocument();
   });
 
-  it('shows where units collected at the door are', async () => {
+  it('shows where points collected at the door are', async () => {
     show({
       ...base,
       status: 'delivered',
@@ -89,7 +89,7 @@ describe('OrderDrawer', () => {
       collectedAt: '2026-11-27T05:00:00Z',
       deliveryPartner: { id: 'd1', name: 'Raju', phone: null },
     });
-    expect(await screen.findByText(/Raju collected 1,000 units .* still has to hand it to the shop/)).toBeInTheDocument();
+    expect(await screen.findByText(/Raju collected 1,000 points .* still has to hand it to the shop/)).toBeInTheDocument();
   });
 
   it('offers neither assignment nor cancellation once delivered', async () => {
@@ -107,7 +107,7 @@ describe('OrderDrawer', () => {
       deliveryAccepted: true,
       deliveryOtpAttempts: 5,
     });
-    expect(await screen.findByText('Delivery code locked')).toBeInTheDocument();
+    expect(await screen.findByText('Wrong delivery codes')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /unlock code/i })).toBeInTheDocument();
   });
 });

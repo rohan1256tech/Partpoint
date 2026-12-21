@@ -17,11 +17,11 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../api/client';
-import type { Dashboard, OrderStatus } from '../api/types';
+import type { Dashboard, DeliveryPartner, OrderStatus } from '../api/types';
 import { useAttention } from '../lib/attention';
 import { useSession } from '../auth/context';
 import { DailyColumns } from '../components/DailyColumns';
-import { count, dateTime, humanize, units } from '../lib/format';
+import { count, dateTime, humanize, points } from '../lib/format';
 import { ORDER_STATUS_COLOR, ORDER_STATUS_LABEL } from './orders/orderStatus';
 
 const plural = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -153,6 +153,11 @@ export function DashboardPage() {
   });
 
   const { data: attention } = useAttention();
+  const { data: online } = useQuery({
+    queryKey: ['delivery-partners', 'available'],
+    queryFn: () => api.get<{ items: DeliveryPartner[] }>('/v1/admin/delivery-partners', { available: 'true' }),
+    refetchInterval: 15_000,
+  });
 
   if (isLoading) return <Loader />;
   if (error || !data) return <Alert color="red">{errorMessage(error)}</Alert>;
@@ -191,7 +196,7 @@ export function DashboardPage() {
         <SimpleGrid cols={{ base: 1, xs: 2, lg: 5 }}>
           <Attention to="/orders?tab=attention" n={attention?.orders.length ?? 0} label="stuck orders" hint="A shop or rider has not answered" icon={IconAlertTriangle} color="red" />
           <Attention to="/catalog/products?status=pending" n={attention?.pendingProducts ?? 0} label="new products" hint="Added by shops, waiting to be published" icon={IconPackage} color="orange" />
-          <Attention to="/catalog/stock-changes" n={attention?.pendingStockChanges ?? 0} label="stock updates" hint="More stock or new rates to approve" icon={IconChecklist} color="teal" />
+          <Attention to="/catalog/stock-changes" n={attention?.pendingStockChanges ?? 0} label="stock updates" hint="More stock or new points to approve" icon={IconChecklist} color="teal" />
           <Attention to="/users?status=pending" n={data.users.pendingApprovals} label="to approve" hint="New retailers, wholesalers and riders" icon={IconUserCheck} color="blue" />
           <Attention to="/marketing/reviews" n={data.openReviewReports} label="reported reviews" hint="Reviews flagged by users" icon={IconFlag} color="violet" />
         </SimpleGrid>
@@ -212,10 +217,12 @@ export function DashboardPage() {
         </SimpleGrid>
       </Paper>
 
+      <OnlineRiders riders={online?.items} />
+
       <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>
-        <Kpi label="Sales this month" value={units(data.sales.gmvThisMonthPaise, { decimals: false })} hint={`Today ${units(data.sales.gmvTodayPaise, { decimals: false })}`} icon={IconChartLine} color="teal" />
+        <Kpi label="Points this month" value={points(data.sales.gmvThisMonthPaise, { decimals: false })} hint={`Today ${points(data.sales.gmvTodayPaise, { decimals: false })}`} icon={IconChartLine} color="teal" />
         <Kpi label="Orders this month" value={count(data.orders.thisMonth)} hint={`Today ${count(data.orders.today)}`} icon={IconPackage} color="blue" />
-        <Kpi label="Commission this month" value={units(data.sales.commissionThisMonthPaise, { decimals: false })} hint="On delivered orders" icon={IconPercentage} color="green" />
+        <Kpi label="Rabzo share this month" value={points(data.sales.commissionThisMonthPaise, { decimals: false })} hint="On delivered orders" icon={IconPercentage} color="green" />
         <Kpi
           label="Active businesses"
           value={count(data.users.retailers + data.users.wholesalers)}
@@ -258,7 +265,7 @@ export function DashboardPage() {
                 </div>
               ))}
               <Text size="xs" c="dimmed" mt="xs">
-                Rider units to settle: <b>{units(data.unpaidDeliveryEarningsPaise, { decimals: false })}</b>
+                Rider points to settle: <b>{points(data.unpaidDeliveryEarningsPaise, { decimals: false })}</b>
               </Text>
             </Stack>
           )}
@@ -270,10 +277,36 @@ export function DashboardPage() {
           Top this month
         </Text>
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl">
-          <TopList title="Wholesalers by sales" rows={data.topWholesalers.map((w) => ({ id: w.id, name: w.name, value: units(w.gmvPaise, { decimals: false }) }))} />
+          <TopList title="Wholesalers by points" rows={data.topWholesalers.map((w) => ({ id: w.id, name: w.name, value: points(w.gmvPaise, { decimals: false }) }))} />
           <TopList title="Products by pieces sold" rows={data.topProducts.map((p) => ({ id: p.id, name: p.name, value: `${count(p.qty)} sold` }))} />
         </SimpleGrid>
       </Paper>
     </Stack>
+  );
+}
+
+/** Who can take a delivery right now. */
+function OnlineRiders({ riders }: { riders: DeliveryPartner[] | undefined }) {
+  return (
+    <Paper p="lg" withBorder shadow="xs">
+      <Group justify="space-between" mb="sm">
+        <Text fw={700}>Riders online now{riders ? ` (${count(riders.length)})` : ''}</Text>
+        <Button size="compact-sm" variant="subtle" component={Link} to="/delivery-partners">
+          All riders
+        </Button>
+      </Group>
+      {riders?.length === 0 && (
+        <Text size="sm" c="dimmed">
+          Nobody is online. New deliveries wait until a rider goes online.
+        </Text>
+      )}
+      <Group gap="sm">
+        {riders?.map((r) => (
+          <Badge key={r.id} size="lg" variant="light" color={r.activeDeliveries ? 'orange' : 'green'} tt="none">
+            {r.name} · {r.activeDeliveries ? `${count(r.activeDeliveries)} active` : 'free'}
+          </Badge>
+        ))}
+      </Group>
+    </Paper>
   );
 }

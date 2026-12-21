@@ -81,23 +81,23 @@ fun RemoteImage(
     }
 }
 
-/** The rate in units, with the MRP struck through and the saving when there is one. */
+/** The points, with the list points struck through and the saving when there is one. */
 @Composable
 fun PriceLine(pricePaise: Long, mrpPaise: Long?, modifier: Modifier = Modifier, large: Boolean = false, showOff: Boolean = true) {
     val off = discountPercent(mrpPaise, pricePaise)
     Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            units(pricePaise),
+            points(pricePaise),
             style = if (large) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         if (off != null && mrpPaise != null) {
             Text(
-                unitsNumber(mrpPaise),
+                pointsNumber(mrpPaise),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textDecoration = TextDecoration.LineThrough,
-                modifier = Modifier.semantics { contentDescription = "MRP ${units(mrpPaise)}" },
+                modifier = Modifier.semantics { contentDescription = "List points ${points(mrpPaise)}" },
             )
             if (showOff) Text("$off% off", style = MaterialTheme.typography.labelMedium, color = SavingGreen, fontWeight = FontWeight.SemiBold)
         }

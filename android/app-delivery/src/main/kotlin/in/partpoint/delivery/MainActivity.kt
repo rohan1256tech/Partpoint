@@ -150,14 +150,14 @@ private fun RiderSignupScreen(onBack: () -> Unit, vm: RiderSignupViewModel = hil
         FormSection("Sign-in details")
         CredentialFields(phone, { phone = it }, username, { username = it }, password, { password = it })
         FormSection("About you")
-        OutlinedTextField(name, { name = it }, label = { Text("Your name") }, singleLine = true,
+        OutlinedTextField(name, { name = it }, label = { Text("Your name") }, placeholder = { Text("Raju Patil") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.fillMaxWidth())
         FormSection("Your vehicle")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             VEHICLES.forEach { v -> FilterChip(selected = vehicleType == v, onClick = { vehicleType = v }, label = { Text(v) }) }
         }
         val numberWrong = vehicleNumber.isNotEmpty() && !isVehicleNumber(vehicleNumber)
-        OutlinedTextField(vehicleNumber, { vehicleNumber = it.uppercase().take(15) }, label = { Text("Vehicle number") }, singleLine = true,
+        OutlinedTextField(vehicleNumber, { vehicleNumber = it.uppercase().take(15) }, label = { Text("Vehicle number") }, placeholder = { Text("MH12AB1234") }, singleLine = true,
             isError = numberWrong,
             supportingText = { Text(if (numberWrong) "Enter it as on the number plate, like MH12AB1234" else "Compulsory, as on the number plate") },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters), modifier = Modifier.fillMaxWidth())

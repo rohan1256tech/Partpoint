@@ -100,7 +100,7 @@ describe('delivery flow', () => {
     const wrong = code === '0000' ? '1111' : '0000';
     const bad = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: wrong });
     expect(bad.statusCode).toBe(400);
-    expect(bad.json()).toMatchObject({ code: 'DELIVERY_OTP_INVALID', error: 'Wrong code. 4 attempt(s) left' });
+    expect(bad.json()).toMatchObject({ code: 'DELIVERY_OTP_INVALID', error: 'Wrong code. 9 attempt(s) left' });
 
     const done = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: code });
     expect(done.statusCode).toBe(200);
@@ -169,23 +169,37 @@ describe('delivery flow', () => {
     expect(t.push.titlesFor('rider-device-token-0000000001')).toContain('Delivery reassigned');
   });
 
-  it('locks the code after 5 wrong attempts until an admin resets it', async () => {
+  it('locks the code after the allowed wrong tries (10, or what the admin sets) until an admin resets it', async () => {
     const id = await packedOrder();
     await http.post(`/v1/admin/orders/${id}/assign`, admin, { deliveryPartnerId: rider.id });
     await http.post(`/v1/delivery/orders/${id}/accept`, rider.token);
     await http.post(`/v1/delivery/orders/${id}/pickup`, rider.token);
     const code = deliveryOtp(otpSecret, id);
     const wrong = code === '0000' ? '1111' : '0000';
-    for (let i = 0; i < 5; i++) await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: wrong });
+    for (let i = 0; i < 4; i++) await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: wrong });
 
+    // Four wrong tries still leave some; the admin lowers the limit and the next one is refused.
+    expect((await http.patch('/v1/admin/settings', admin, { deliveryCodeTries: 4 })).statusCode).toBe(200);
     const locked = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: code });
     expect(locked.statusCode).toBe(429);
     expect(locked.json().code).toBe('DELIVERY_OTP_LOCKED');
 
-    expect((await http.get(`/v1/admin/orders/${id}`, admin)).json().deliveryOtpAttempts).toBe(5);
+    expect((await http.get(`/v1/admin/orders/${id}`, admin)).json().deliveryOtpAttempts).toBe(4);
     expect((await http.get(`/v1/orders/${id}`, retailer.token)).json().deliveryOtpAttempts).toBeNull();
     await http.post(`/v1/admin/orders/${id}/reset-delivery-otp`, admin);
     expect((await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: code })).json().status).toBe('delivered');
+  });
+
+  it('keeps a rider online until their deliveries are finished', async () => {
+    const id = await packedOrder();
+    await http.post(`/v1/admin/orders/${id}/assign`, admin, { deliveryPartnerId: rider.id });
+    const offline = () => http.patch('/v1/delivery/availability', rider.token, { isAvailable: false });
+    expect((await offline()).json()).toMatchObject({ code: 'ACTIVE_DELIVERIES', error: 'Finish your delivery first, then go offline' });
+    await http.post(`/v1/delivery/orders/${id}/accept`, rider.token);
+    await http.post(`/v1/delivery/orders/${id}/pickup`, rider.token);
+    expect((await offline()).statusCode).toBe(409);
+    await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp: deliveryOtp(otpSecret, id) });
+    expect((await offline()).json()).toEqual({ isAvailable: false });
   });
 
   it('is closed to other roles', async () => {
@@ -202,9 +216,9 @@ describe('open jobs (first rider to take it gets it)', () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
     const id = await packedOrder();
     await t.pushes();
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 30 units']);
-    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · 30 units']);
-    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · 30 units')?.message;
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 30 points']);
+    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · 30 points']);
+    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · 30 points')?.message;
     expect(offer?.data).toMatchObject({ type: 'job', orderId: id, earningPaise: '3000', dropCity: 'Nashik', itemCount: '1' });
     expect(offer?.ttlSeconds).toBe(600);
     // Areas only in the popup: no street address or phone numbers.

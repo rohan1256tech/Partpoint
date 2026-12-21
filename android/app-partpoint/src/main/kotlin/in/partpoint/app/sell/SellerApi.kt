@@ -15,7 +15,6 @@ import `in`.partpoint.app.shop.ProductDetail
 import `in`.partpoint.app.shop.ProductSummary
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
-import okhttp3.ResponseBody
 import retrofit2.Retrofit
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -25,7 +24,6 @@ import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
-import retrofit2.http.Streaming
 import javax.inject.Singleton
 
 // Mirrors the wholesaler side of backend catalog, orders, finance and paylater. A wholesaler owns
@@ -43,8 +41,6 @@ data class ProductBody(
     val name: String,
     val description: String? = null,
     val partNumber: String? = null,
-    val hsnCode: String? = null,
-    val gstRateBps: Int = 1800,
     /** Only when adding a product; types of an existing one are changed one by one. */
     val variants: List<VariantBody>? = null,
 )
@@ -94,7 +90,7 @@ data class Balance(
 @Serializable data class Payout(val id: String, val amountPaise: Long, val reference: String? = null, val paidAt: String)
 @Serializable data class Receipt(val id: String, val amountPaise: Long, val reference: String? = null, val receivedAt: String)
 
-/** A delivered order whose units have not reached the wholesaler yet. [rider] is set when the rider has them. */
+/** A delivered order whose points have not reached the wholesaler yet. [rider] is set when the rider has them. */
 @Serializable
 data class ToReceive(val orderId: String, val orderNumber: String, val retailer: String, val rider: String? = null, val amountPaise: Long, val deliveredAt: String)
 
@@ -161,11 +157,10 @@ interface SellerApi {
     @POST("v1/wholesaler/orders/{id}/pack") suspend fun pack(@Path("id") id: String): OrderDetail
     /** The shop cannot take the order: it ends, the stock goes back and the retailer is told why. */
     @POST("v1/wholesaler/orders/{id}/reject") suspend fun reject(@Path("id") id: String, @Body body: RejectBody): OrderDetail
-    /** The wholesaler has the units of this order, from the rider or the retailer. */
+    /** The wholesaler has the points of this order, from the rider or the retailer. */
     @POST("v1/wholesaler/orders/{id}/settled") suspend fun settled(@Path("id") id: String): OrderDetail
-    @Streaming @GET("v1/wholesaler/orders/{id}/invoice.pdf") suspend fun invoice(@Path("id") id: String): ResponseBody
 
-    // ---- units
+    // ---- points
     @GET("v1/wholesaler/finance") suspend fun finance(): FinanceView
     @GET("v1/wholesaler/reports/sales") suspend fun sales(@Query("from") from: String, @Query("to") to: String, @Query("format") format: String = "json"): SalesReport
     @GET("v1/wholesaler/pay-later") suspend fun payLater(@Query("state") state: String): PayLaterOverview

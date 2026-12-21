@@ -115,7 +115,7 @@ data class OrderPush(val orderId: String, val status: String?)
 data class JobOffer(
     val orderId: String,
     val orderNumber: String,
-    val unitsPaise: Long,
+    val pointsPaise: Long,
     val pickupName: String?,
     val pickupCity: String,
     val dropCity: String,
@@ -132,7 +132,7 @@ data class JobOffer(
             return JobOffer(
                 orderId = id,
                 orderNumber = data["orderNumber"].orEmpty(),
-                unitsPaise = data["earningPaise"]?.toLongOrNull() ?: 0,
+                pointsPaise = data["earningPaise"]?.toLongOrNull() ?: 0,
                 pickupName = data["pickupName"]?.takeIf { it.isNotBlank() },
                 pickupCity = data["pickupCity"].orEmpty(),
                 dropCity = data["dropCity"].orEmpty(),

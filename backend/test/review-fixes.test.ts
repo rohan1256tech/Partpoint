@@ -98,7 +98,7 @@ describe('rider pay per order', () => {
     expect(raised.statusCode, raised.body).toBe(200);
     expect(raised.json().riderPayPaise).toBe(6_000);
     await t.pushes();
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 60 units']);
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 60 points']);
 
     await http.post(`/v1/delivery/jobs/${id}/take`, rider.token);
     expect((await http.put(`/v1/admin/orders/${id}/rider-pay`, admin, { riderPayPaise: 7_000 })).json().code).toBe('RIDER_ALREADY_CHOSEN');

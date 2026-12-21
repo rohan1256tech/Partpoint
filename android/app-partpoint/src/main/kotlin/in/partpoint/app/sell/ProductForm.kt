@@ -79,9 +79,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import javax.inject.Inject
 
-/** GST rates the server accepts, in basis points. */
-private val GST = listOf(1800, 500, 1200, 2800, 4000, 0).map { it.toString() to "${it / 100}%" }
-
 data class ProductFormData(
     /** id to "Displays › OLED" */
     val categories: List<Pair<String, String>>,
@@ -130,7 +127,7 @@ class ProductFormViewModel @Inject constructor(
 
     suspend fun save(body: ProductBody) {
         // Empty optional fields are sent as null, so they are cleared and not just left as they were.
-        val empty = listOf("brandId", "description", "partNumber", "hsnCode").associateWith { JsonNull }
+        val empty = listOf("brandId", "description", "partNumber").associateWith { JsonNull }
         val changes = JsonObject(empty + apiJson.encodeToJsonElement(ProductBody.serializer(), body).jsonObject)
         apiCall { api.updateProduct(checkNotNull(id), changes) }
     }
@@ -156,15 +153,16 @@ data class VariantDraft(val name: String = "", val rate: String = "", val mrp: S
 
 @Composable
 internal fun VariantFields(d: VariantDraft, onChange: (VariantDraft) -> Unit) {
-    OutlinedTextField(d.name, { onChange(d.copy(name = it.take(80))) }, label = { Text("Type, e.g. Black, 5000 mAh, Original") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(d.name, { onChange(d.copy(name = it.take(80))) }, label = { Text("Type (optional)") }, placeholder = { Text("Black, 5000 mAh, Original") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        NumberField("Rate (units)", d.rate, Modifier.weight(1f)) { onChange(d.copy(rate = it)) }
-        NumberField("MRP (units)", d.mrp, Modifier.weight(1f)) { onChange(d.copy(mrp = it)) }
+        NumberField("Points", d.rate, Modifier.weight(1f), hint = "1650") { onChange(d.copy(rate = it)) }
+        NumberField("List points", d.mrp, Modifier.weight(1f), hint = "2000") { onChange(d.copy(mrp = it)) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        NumberField("Pieces in stock", d.stock, Modifier.weight(1f), decimal = false) { onChange(d.copy(stock = it)) }
-        NumberField("Minimum order", d.minOrder, Modifier.weight(1f), decimal = false) { onChange(d.copy(minOrder = it)) }
+        NumberField("Pieces in stock", d.stock, Modifier.weight(1f), decimal = false, hint = "50") { onChange(d.copy(stock = it)) }
+        NumberField("Minimum order", d.minOrder, Modifier.weight(1f), decimal = false, hint = "1") { onChange(d.copy(minOrder = it)) }
     }
+    Text("Points are per piece. List points are shown crossed out next to them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     d.problem()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 }
 
@@ -198,8 +196,6 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
     var brand by rememberSaveable { mutableStateOf(p?.brand?.id) }
     var description by rememberSaveable { mutableStateOf(p?.description ?: "") }
     var partNumber by rememberSaveable { mutableStateOf(p?.partNumber ?: "") }
-    var hsn by rememberSaveable { mutableStateOf(p?.hsnCode ?: "") }
-    var gst by rememberSaveable { mutableStateOf((p?.gstRateBps ?: 1800).toString()) }
     val variants = remember { mutableStateListOf(VariantDraft()) }
     val photos = remember { mutableStateListOf<Uri>() }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { picked ->
@@ -209,11 +205,10 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    val hsnOk = hsn.isEmpty() || hsn.length in setOf(4, 6, 8)
     val bodies = variants.map { it.body() }
     // Buyers tell types apart by name, so two of them cannot share one.
     val sameNames = bodies.filterNotNull().groupBy { it.name.lowercase() }.any { it.value.size > 1 }
-    val ready = name.isNotBlank() && category != null && hsnOk && (p != null || (bodies.none { it == null } && !sameNames))
+    val ready = name.isNotBlank() && category != null && (p != null || (bodies.none { it == null } && !sameNames))
 
     fun save() {
         val body = ProductBody(
@@ -222,8 +217,6 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
             name = name.trim(),
             description = description.trim().ifEmpty { null },
             partNumber = partNumber.trim().ifEmpty { null },
-            hsnCode = hsn.ifEmpty { null },
-            gstRateBps = gst.toInt(),
             variants = if (p == null) bodies.filterNotNull() else null,
         )
         scope.launch {
@@ -252,7 +245,7 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
             OutlinedTextField(name, { name = it.take(150) }, label = { Text("Name, with the phone model") }, placeholder = { Text("Battery for Redmi Note 12") }, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth())
             Choice("Category", data.categories, category) { category = it }
             Choice("Brand (optional)", listOf("" to "No brand") + data.brands, brand ?: "") { brand = it.ifEmpty { null } }
-            OutlinedTextField(description, { description = it.take(5000) }, label = { Text("Description (optional)") }, minLines = 3, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(description, { description = it.take(5000) }, label = { Text("Description (optional)") }, placeholder = { Text("Fits which models, quality, warranty") }, minLines = 3, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth())
 
             if (p == null) {
                 FormSection("Photos")
@@ -271,7 +264,7 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
                     Text("  Add photos")
                 }
 
-                FormSection("Rates and stock")
+                FormSection("Points and stock")
                 variants.forEachIndexed { i, draft ->
                     SectionCard(
                         title = if (variants.size > 1) "Type ${i + 1}" else null,
@@ -282,21 +275,7 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
                 if (variants.size < 20) TextButton(onClick = { variants.add(VariantDraft()) }) { Text("Add another type (colour, size, quality)", color = MaterialTheme.colorScheme.onSurface) }
             }
 
-            FormSection("For the GST invoice")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Choice("GST rate", GST, gst, Modifier.weight(1f)) { gst = it }
-                OutlinedTextField(
-                    hsn,
-                    { t -> hsn = t.filter { it.isDigit() }.take(8) },
-                    label = { Text("HSN (optional)") },
-                    isError = !hsnOk,
-                    supportingText = if (hsnOk) null else ({ Text("4, 6 or 8 digits") }),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            OutlinedTextField(partNumber, { partNumber = it.take(60) }, label = { Text("Part number (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(partNumber, { partNumber = it.take(60) }, label = { Text("Part number (optional)") }, placeholder = { Text("BN5A") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
             Column(Modifier.navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,6 +299,7 @@ private fun Choice(label: String, options: List<Pair<String, String>>, value: St
             readOnly = true,
             singleLine = true,
             label = { Text(label) },
+            placeholder = { Text("Choose") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )

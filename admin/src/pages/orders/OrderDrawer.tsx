@@ -13,16 +13,15 @@ import {
   Textarea,
   Timeline,
 } from '@mantine/core';
-import { IconFileInvoice } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { DeliveryPartner, OrderDetail } from '../../api/types';
-import { dateTime, units } from '../../lib/format';
-import { UnitsInput } from '../../components/MoneyInput';
+import { dateTime, points } from '../../lib/format';
+import { PointsInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 import { OrderStatusBadge } from './OrderStatusBadge';
-import { ADMIN_CANCELLABLE, ASSIGNABLE, ATTENTION_LABEL, DELIVERY_OTP_MAX_ATTEMPTS, INVOICED, ORDER_STATUS_LABEL, SETTLE_LABEL } from './orderStatus';
+import { ADMIN_CANCELLABLE, ASSIGNABLE, ATTENTION_LABEL, ORDER_STATUS_LABEL, SETTLE_LABEL, WRONG_CODES_SHOWN } from './orderStatus';
 import { PayLaterInfo } from './PayLaterInfo';
 
 export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string | null; onClose: () => void }) {
@@ -48,21 +47,6 @@ export function OrderDrawer({ orderId: initialId, onClose }: { orderId: string |
 
 function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void }) {
   const invalidate = [['orders'], ['order'], ['dashboard'], ['delivery-partners'], ['attention']];
-  const [downloading, setDownloading] = useState(false);
-  const [invoiceError, setInvoiceError] = useState<string | null>(null);
-
-  async function invoice() {
-    setDownloading(true);
-    setInvoiceError(null);
-    try {
-      await api.download(`/v1/admin/orders/${o.id}/invoice.pdf`);
-    } catch (err) {
-      setInvoiceError(errorMessage(err));
-    } finally {
-      setDownloading(false);
-    }
-  }
-
   return (
     <Stack>
       <Group justify="space-between">
@@ -72,17 +56,7 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
             Placed {dateTime(o.createdAt)}
           </Text>
         </Group>
-        {INVOICED.includes(o.status) || o.status === 'cancelled' ? (
-          <Button size="xs" variant="default" leftSection={<IconFileInvoice size={16} />} onClick={() => void invoice()} loading={downloading}>
-            GST invoice
-          </Button>
-        ) : null}
       </Group>
-      {invoiceError && (
-        <Text size="xs" c="red">
-          {invoiceError}
-        </Text>
-      )}
       {o.siblings.length > 0 && (
         <Alert color="blue" variant="light" title="Split order">
           <Text size="sm">An older order that was split across wholesalers. Other parts:</Text>
@@ -148,7 +122,7 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
           <Table.Tr>
             <Table.Th>Item</Table.Th>
             <Table.Th ta="right">Qty</Table.Th>
-            <Table.Th ta="right">Rate</Table.Th>
+            <Table.Th ta="right">Points</Table.Th>
             <Table.Th ta="right">Total</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -159,12 +133,11 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
                 {i.productName}
                 <Text size="xs" c="dimmed">
                   {i.variantName}
-                  {i.hsnCode ? ` · HSN ${i.hsnCode}` : ''} · GST {i.gstRateBps / 100}%
                 </Text>
               </Table.Td>
               <Table.Td ta="right">{i.qty}</Table.Td>
-              <Table.Td ta="right">{units(i.unitPricePaise)}</Table.Td>
-              <Table.Td ta="right">{units(i.lineTotalPaise)}</Table.Td>
+              <Table.Td ta="right">{points(i.unitPricePaise)}</Table.Td>
+              <Table.Td ta="right">{points(i.lineTotalPaise)}</Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -172,9 +145,9 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
       <Stack gap={2} align="flex-end">
         <Money label="Subtotal" paise={o.subtotalPaise} />
         {o.discountPaise > 0 && <Money label="Discount" paise={-o.discountPaise} />}
-        {o.deliveryFeePaise > 0 && <Money label="Delivery fee" paise={o.deliveryFeePaise} />}
+        {o.deliveryFeePaise > 0 && <Money label="Delivery" paise={o.deliveryFeePaise} />}
         <Money label="Total" paise={o.totalPaise} bold />
-        {o.commissionPaise !== null && <Money label="Rabzo commission" paise={o.commissionPaise} dimmed />}
+        {o.commissionPaise !== null && <Money label="Rabzo share" paise={o.commissionPaise} dimmed />}
       </Stack>
       <SettleInfo o={o} />
       <PayLaterInfo o={o} invalidate={invalidate} />
@@ -213,11 +186,11 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
 function SettleInfo({ o }: { o: OrderDetail }) {
   if (!o.paymentMethod || o.paymentMethod === 'pay_later') return null; // PayLaterInfo shows those
   const state = o.settledAt
-    ? `The shop confirmed it has ${units(o.totalPaise)} (${dateTime(o.settledAt)})`
+    ? `The shop confirmed it has ${points(o.totalPaise)} (${dateTime(o.settledAt)})`
     : o.collectedAt
-      ? `${o.deliveryPartner?.name ?? 'The rider'} collected ${units(o.totalPaise)} (${dateTime(o.collectedAt)}) and still has to hand it to the shop`
+      ? `${o.deliveryPartner?.name ?? 'The rider'} collected ${points(o.totalPaise)} (${dateTime(o.collectedAt)}) and still has to hand it to the shop`
       : o.paymentMethod === 'on_delivery'
-        ? `The rider collects ${units(o.totalPaise)} at the door for the shop`
+        ? `The rider collects ${points(o.totalPaise)} at the door for the shop`
         : 'The retailer and the shop settle this between themselves';
   return (
     <Text size="sm" c={o.collectedAt && !o.settledAt ? 'orange' : 'dimmed'}>
@@ -248,14 +221,14 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
     success: 'Delivery code unlocked',
     invalidate,
   });
-  const locked = (o.deliveryOtpAttempts ?? 0) >= DELIVERY_OTP_MAX_ATTEMPTS;
+  const wrongCodes = (o.deliveryOtpAttempts ?? 0) >= WRONG_CODES_SHOWN;
   // Rider pay can change until a rider has the job; raising it on a packed order re-offers it.
   const payEditable = !o.deliveryPartner && ['placed', 'forwarded', 'accepted', 'packed'].includes(o.status);
   const [pay, setPay] = useState<number | null>(null);
   const setRiderPay = useAction({
     run: () => api.put<OrderDetail>(`/v1/admin/orders/${o.id}/rider-pay`, { riderPayPaise: pay }),
     success: (r: OrderDetail) =>
-      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider units raised. Riders were told again' : 'Rider units updated',
+      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider points raised. Riders were told again' : 'Rider points updated',
     invalidate,
     onDone: () => setPay(null),
   });
@@ -279,14 +252,14 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
       )}
       {waitingMin !== null && waitingMin >= 10 && !o.attention && (
         <Alert color="orange" title={`No rider has taken it for ${waitingMin} minutes`}>
-          Assign a rider yourself, or raise the rider units to offer it again.
+          Assign a rider yourself, or raise the rider points to offer it again.
         </Alert>
       )}
       {o.riderPayPaise != null && (
         <Group align="flex-end" gap="sm">
           {payEditable ? (
             <>
-              <UnitsInput label="Rider units" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
+              <PointsInput label="Rider points" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
               <Button
                 variant="default"
                 onClick={() => setRiderPay.mutate(undefined)}
@@ -297,13 +270,13 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
               </Button>
             </>
           ) : (
-            <Text size="sm">The rider receives {units(o.riderPayPaise)} for this delivery</Text>
+            <Text size="sm">The rider receives {points(o.riderPayPaise)} for this delivery</Text>
           )}
         </Group>
       )}
-      {locked && (
-        <Alert color="orange" title="Delivery code locked">
-          The rider entered a wrong code {o.deliveryOtpAttempts} times. Confirm with the retailer before unlocking.
+      {wrongCodes && (
+        <Alert color="orange" title="Wrong delivery codes">
+          The rider entered a wrong code {o.deliveryOtpAttempts} times. After too many, only you can unlock it. Check with the retailer first.
           <Group mt="xs">
             <Button size="xs" color="orange" onClick={() => resetOtp.mutate(undefined)} loading={resetOtp.isPending}>
               Unlock code
@@ -385,7 +358,7 @@ function Money({ label, paise, bold, dimmed }: { label: string; paise: number; b
         {label}
       </Text>
       <Text size="sm" fw={bold ? 700 : undefined} c={dimmed ? 'dimmed' : undefined} w={120} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-        {units(paise)}
+        {points(paise)}
       </Text>
     </Group>
   );

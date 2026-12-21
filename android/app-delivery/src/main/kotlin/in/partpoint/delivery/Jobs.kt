@@ -103,7 +103,7 @@ import `in`.partpoint.core.ui.SecureScreen
 import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.orderStatusColor
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -203,7 +203,7 @@ fun JobsScreen(onJob: (String) -> Unit, vm: JobsViewModel = hiltViewModel()) {
                                 Column(Modifier.weight(1f)) {
                                     Text(if (home.online) "You're online" else "You're offline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        if (home.online) "Packed orders near you are offered here." else "Go online to get delivery jobs.",
+                                        if (home.online && home.jobs.isNotEmpty()) "Finish your deliveries before you go offline." else if (home.online) "Packed orders near you are offered here." else "Go online to get delivery jobs.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -256,7 +256,7 @@ private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () 
                     Text("Ready ${dateTime(j.readySince)} · ${itemsLabel(j.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (j.earningPaise > 0) {
-                    Text(units(j.earningPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
+                    Text(points(j.earningPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
                 }
             }
             Leg(Icons.Outlined.Storefront, "Pick up", j.pickup.businessName.orEmpty(), j.pickup.full())
@@ -291,7 +291,7 @@ private fun JobCard(j: Job, onClick: () -> Unit) {
 /** How far the trip is, and what to take at the door. */
 @Composable
 private fun JobFacts(distanceKm: Double?, collectPaise: Long?) {
-    val facts = listOfNotNull(distanceKm?.let { "${distance(it)} trip" }, collectPaise?.let { "Collect ${units(it)} at the door" })
+    val facts = listOfNotNull(distanceKm?.let { "${distance(it)} trip" }, collectPaise?.let { "Collect ${points(it)} at the door" })
     if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
 }
 
@@ -417,7 +417,7 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                                     )
                                 }
                                 if (pickingUp) {
-                                    Text("Tick each item as you check it, and collect the GST invoice with the parcel.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Tick each item as you check it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -436,7 +436,7 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("It is offered again to other delivery partners nearby. Please only do this before you pick up the parcel.")
-                    OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason (optional)") })
+                    OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason (optional)") }, placeholder = { Text("My bike broke down") })
                 }
             },
             confirmButton = {
@@ -454,10 +454,10 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
 private fun StepBanner(j: Job) {
     val (title, body) = when {
         j.isOffer -> "New delivery job" to "Accept to confirm you'll pick this up, or decline so another rider gets it."
-        j.status == "assigned" -> "Go to the pickup" to "Collect the parcel and the GST invoice, tick each item, then tap Picked up."
+        j.status == "assigned" -> "Go to the pickup" to "Collect the parcel, tick each item, then tap Picked up."
         j.status == "picked_up" -> "Parcel collected" to "Start the delivery when you leave for the shop."
         j.status == "out_for_delivery" -> "Deliver the parcel" to "Hand it over, then ask the shop for their 4-digit delivery code."
-        j.status == "delivered" -> "Delivered" to "Well done. Your units for this job have been added."
+        j.status == "delivered" -> "Delivered" to "Well done. Your points for this job have been added."
         j.status == "cancelled" -> "Cancelled" to "This order was cancelled. Nothing more to do."
         else -> riderStatus(j.status) to ""
     }
@@ -480,7 +480,7 @@ private fun StepBanner(j: Job) {
             {
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
                     Text(if (j.status == "delivered") "You got" else "For you", style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f))
-                    Text(units(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
+                    Text(points(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
                 }
             }
         },
@@ -493,8 +493,8 @@ private fun CollectNotice(j: Job) {
     val collect = j.collectPaise
     if (collect != null && j.collectedAt == null) {
         NoticeBanner(
-            "Take ${units(collect)} from the shop before you hand over the parcel, then bring it to ${j.wholesaler.businessName ?: "the wholesaler"}.",
-            title = "Collect ${units(collect)} at the door",
+            "Take ${points(collect)} from the shop before you hand over the parcel, then bring it to ${j.wholesaler.businessName ?: "the wholesaler"}.",
+            title = "Collect ${points(collect)} at the door",
             tone = Tone.Warning,
         )
     } else {
@@ -555,7 +555,7 @@ private fun ActionBar(j: Job, busy: Boolean, allChecked: Boolean, vm: JobViewMod
     }
 }
 
-/** The retailer reads out their code; a wrong code costs an attempt (5 at most), so the field is explicit. */
+/** The retailer reads out their code; wrong codes are limited by the admin, so the field is explicit. */
 @Composable
 private fun CodeEntry(busy: Boolean, collectPaise: Long?, onSubmit: (code: String, collected: Boolean) -> Unit) {
     SecureScreen()
@@ -569,13 +569,13 @@ private fun CodeEntry(busy: Boolean, collectPaise: Long?, onSubmit: (code: Strin
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(checked = collected, onCheckedChange = null)
-                Text("I have collected ${units(collectPaise)} from the shop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
+                Text("I have collected ${points(collectPaise)} from the shop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
             }
         }
         OutlinedTextField(
             value = code,
             onValueChange = { code = it.filter(Char::isDigit).take(4) },
-            label = { Text("Retailer's 4-digit delivery code") },
+            label = { Text("Retailer's 4-digit delivery code") }, placeholder = { Text("0000") },
             singleLine = true,
             textStyle = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 12.sp, textAlign = TextAlign.Center),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),

@@ -96,7 +96,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -112,7 +111,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.humanize
 import `in`.partpoint.core.ui.orderStatusColor
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -191,7 +190,7 @@ private fun OrderRow(o: OrderSummary, onClick: () -> Unit) {
             }
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(o.wholesaler?.businessName ?: o.orderNumber, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                Text("${itemsLabel(o.itemCount)} · ${units(o.totalPaise)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${itemsLabel(o.itemCount)} · ${points(o.totalPaise)}", style = MaterialTheme.typography.bodyMedium)
                 Text(o.orderNumber, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(dateTime(o.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -250,16 +249,6 @@ class OrderDetailViewModel @Inject constructor(
     }
 
     suspend fun rate(productId: String, rating: Int, comment: String?) = apiCall { api.review(id, productId, ReviewBody(rating, comment)) }
-
-    /** Downloads the GST invoice into app storage and returns a shareable content:// URI. */
-    suspend fun invoiceUri(orderNumber: String): Uri {
-        val body = apiCall { api.invoice(id) }
-        val file = withContext(Dispatchers.IO) {
-            val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
-            File(dir, "$orderNumber.pdf").also { f -> body.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } } }
-        }
-        return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    }
 }
 
 private fun stepIndex(status: String) = when (status) {
@@ -280,7 +269,6 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmCancel by remember { mutableStateOf(false) }
-    var invoiceBusy by remember { mutableStateOf(false) }
     RefreshOnOrderPush { vm.reload() }
     val status = (state as? Load.Ready)?.data?.status
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -326,7 +314,7 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                     } else {
                         if (o.arriving) {
                             NoticeBanner(
-                                if (o.collectPaise != null) "Please meet the delivery partner with your delivery code and ${units(o.collectPaise)}."
+                                if (o.collectPaise != null) "Please meet the delivery partner with your delivery code and ${points(o.collectPaise)}."
                                 else "Please meet the delivery partner with your delivery code. There's nothing to hand over.",
                                 title = "Almost there",
                                 tone = Tone.Warning,
@@ -378,14 +366,14 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                         }
                     }
 
-                    SectionCard(title = "Units summary", icon = Icons.Outlined.Receipt) {
-                        BillRow("Items total", units(o.subtotalPaise))
-                        if (o.discountPaise > 0) BillRow("Coupon discount", "−" + units(o.discountPaise), valueColor = SavingGreen)
-                        BillRow("Delivery", if (o.deliveryFeePaise == 0L) "Free" else units(o.deliveryFeePaise), valueColor = if (o.deliveryFeePaise == 0L) SavingGreen else Color.Unspecified)
+                    SectionCard(title = "Points summary", icon = Icons.Outlined.Receipt) {
+                        BillRow("Items total", points(o.subtotalPaise))
+                        if (o.discountPaise > 0) BillRow("Coupon discount", "−" + points(o.discountPaise), valueColor = SavingGreen)
+                        BillRow("Delivery", if (o.deliveryFeePaise == 0L) "Free" else points(o.deliveryFeePaise), valueColor = if (o.deliveryFeePaise == 0L) SavingGreen else Color.Unspecified)
                         CardDivider()
-                        BillRow("Total", units(o.totalPaise), emphasis = true)
+                        BillRow("Total", points(o.totalPaise), emphasis = true)
                         if (o.discountPaise > 0) {
-                            Text("You saved ${units(o.discountPaise)} on this order", style = MaterialTheme.typography.labelLarge, color = SavingGreen, fontWeight = FontWeight.SemiBold)
+                            Text("You saved ${points(o.discountPaise)} on this order", style = MaterialTheme.typography.labelLarge, color = SavingGreen, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     if (o.payLater != null) PayLaterCard(o.payLater, "Settle directly with ${o.wholesaler?.businessName ?: "the shop"}. Nothing to hand to the delivery partner.")
@@ -402,29 +390,6 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (stepIndex(o.status) >= 2) {
-                            SecondaryButton(
-                                enabled = !invoiceBusy,
-                                onClick = {
-                                    scope.launch {
-                                        invoiceBusy = true
-                                        try {
-                                            context.openPdf(vm.invoiceUri(o.orderNumber))
-                                        } catch (e: ApiException) {
-                                            snackbar.showSnackbar(e.message ?: "Couldn't download the invoice")
-                                        } catch (_: ActivityNotFoundException) {
-                                            snackbar.showSnackbar("Install a PDF viewer to open the invoice")
-                                        } finally {
-                                            invoiceBusy = false
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Outlined.Receipt, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (invoiceBusy) "Downloading…" else "GST invoice")
-                            }
-                        }
                         if (o.status == "placed" || o.status == "forwarded") { // the server allows retailer cancellation until the order is confirmed
                             TextButton(onClick = { confirmCancel = true }) { Text("Cancel order", color = MaterialTheme.colorScheme.error) }
                         }
@@ -439,7 +404,7 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
         AlertDialog(
             onDismissRequest = { confirmCancel = false },
             title = { Text("Cancel this order?") },
-            text = { OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason (optional)") }) },
+            text = { OutlinedTextField(reason, { reason = it.take(300) }, label = { Text("Reason (optional)") }, placeholder = { Text("Ordered by mistake") }) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancel = false
@@ -477,7 +442,7 @@ private data class TrackStep(val status: String, val title: String, val now: Str
 private val TRACK = listOf(
     TrackStep("placed", "Order sent", "The shop is checking your order"),
     TrackStep("accepted", "Accepted by the shop", "Your parts are being prepared"),
-    TrackStep("packed", "Packed", "Packed with the GST invoice, waiting for a delivery partner"),
+    TrackStep("packed", "Packed", "Packed, waiting for a delivery partner"),
     TrackStep("assigned", "Delivery partner assigned", "On the way to collect your parcel"),
     TrackStep("picked_up", "Picked up", "Your parcel has been collected"),
     TrackStep("out_for_delivery", "Out for delivery", "Arriving soon: keep your delivery code ready"),
@@ -558,10 +523,10 @@ private fun SettlementCard(o: OrderDetail) {
     val shop = o.wholesaler?.businessName ?: "the shop"
     SectionCard {
         val (title, body) = when {
-            o.settledAt != null -> "Settled" to "$shop has confirmed receiving ${units(o.totalPaise)}."
-            o.collectedAt != null -> "Handed over on delivery" to "The delivery partner is passing ${units(o.totalPaise)} to $shop."
-            o.paymentMethod == "on_delivery" -> "Settle on delivery" to "Hand ${units(o.collectPaise ?: o.totalPaise)} to the delivery partner when your parts arrive."
-            else -> "Settle directly with the shop" to "Agree with $shop how you settle ${units(o.totalPaise)}. Nothing to hand to the delivery partner."
+            o.settledAt != null -> "Settled" to "$shop has confirmed receiving ${points(o.totalPaise)}."
+            o.collectedAt != null -> "Handed over on delivery" to "The delivery partner is passing ${points(o.totalPaise)} to $shop."
+            o.paymentMethod == "on_delivery" -> "Settle on delivery" to "Hand ${points(o.collectPaise ?: o.totalPaise)} to the delivery partner when your parts arrive."
+            else -> "Settle directly with the shop" to "Agree with $shop how you settle ${points(o.totalPaise)}. Nothing to hand to the delivery partner."
         }
         InfoRow(if (o.settledAt != null) Icons.Outlined.Check else Icons.Outlined.Handshake, "Settlement", title, detail = body)
     }
@@ -602,13 +567,13 @@ private fun ItemRow(i: OrderItem, delivered: Boolean, onProduct: (String) -> Uni
     val scope = rememberCoroutineScope()
     ItemLine(
         name = i.productName,
-        detail = "${i.variantName} · ${i.qty} × ${units(i.unitPricePaise)}",
-        amount = units(i.lineTotalPaise),
+        detail = "${i.variantName} · ${i.qty} × ${points(i.unitPricePaise)}",
+        amount = points(i.lineTotalPaise),
         onClick = { onProduct(i.productId) },
     ) {
         if (delivered) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 60.dp, top = 4.dp)) {
-                Text(if (rated > 0) "Your rating" else "Rate this part", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (rated > 0) "Your rating" else "Review this part", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 (1..5).forEach { star ->
                     IconButton(onClick = {
                         val previous = rated
@@ -631,9 +596,3 @@ fun Context.dial(phone: String) {
     startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-fun Context.openPdf(uri: Uri) {
-    startActivity(
-        Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
-    )
-}

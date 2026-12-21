@@ -73,7 +73,7 @@ fun EmailField(value: String, onChange: (String) -> Unit, imeAction: ImeAction =
     OutlinedTextField(
         value = value,
         onValueChange = { onChange(it.trim().take(254)) },
-        label = { Text("Email") },
+        label = { Text("Email") }, placeholder = { Text("you@example.com") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = imeAction),
         modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.EmailAddress },
@@ -87,6 +87,7 @@ fun PasswordField(label: String, value: String, onChange: (String) -> Unit, newP
         value = value,
         onValueChange = { onChange(it.take(128)) },
         label = { Text(label) },
+        placeholder = { Text(if (newPassword) "At least 8 characters" else "Your password") },
         singleLine = true,
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -142,7 +143,7 @@ fun VerifyEmailScreen(email: String, onBack: () -> Unit, vm: EmailAuthViewModel 
                 code = v.filter(Char::isDigit).take(6)
                 if (code.length == 6 && !busy) run { vm.auth.verifyEmail(email, code) }
             },
-            label = { Text("Code") },
+            label = { Text("Code") }, placeholder = { Text("6 digits") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             modifier = Modifier.fillMaxWidth(),
@@ -178,7 +179,7 @@ fun ForgotPasswordScreen(initialEmail: String, onDone: (email: String) -> Unit, 
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = it.filter(Char::isDigit).take(6) },
-                label = { Text("Code") },
+                label = { Text("Code") }, placeholder = { Text("6 digits") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 modifier = Modifier.fillMaxWidth(),

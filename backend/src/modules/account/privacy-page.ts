@@ -63,12 +63,12 @@ export function privacyPage(o: PrivacyPageOptions): string {
   <table>
     <tr><th>Data</th><th>Why</th></tr>
     <tr><td>Name, mobile number, email address (if you use one) and a password (stored only as a secure hash)</td><td>To create your account, sign you in and contact you about your orders</td></tr>
-    <tr><td>Shop or business name, GSTIN (optional), business address (wholesalers), vehicle type and number (delivery partners)</td><td>To check that accounts belong to real businesses, and for GST invoices</td></tr>
+    <tr><td>Shop or business name, business registration number (if you gave one), business address (wholesalers), vehicle type and number (delivery partners)</td><td>To check that accounts belong to real businesses, and for the order records the law requires</td></tr>
     <tr><td>Delivery addresses with a contact name and phone number</td><td>To deliver your orders</td></tr>
     <tr><td>The location of your shop (latitude and longitude), only if you allow it when the app asks while you are in the shop</td><td>To show nearby shops, and to guide the delivery partner to the right place</td></tr>
-    <tr><td>Orders, invoices, payments recorded, delivery status, ratings and reviews</td><td>To run the marketplace, issue GST invoices, keep track of what was settled between shops, riders and us, and resolve disputes</td></tr>
-    <tr><td>Shop pairs and Settle Later: limit, bills, due dates and payments</td><td>To let a wholesaler and a retailer settle on delivery or later, and keep the records. Both of them see their shared bills</td></tr>
-    <tr><td>The products, photos, stock and prices that wholesalers enter</td><td>To show their shop to retailers, after our approval</td></tr>
+    <tr><td>Orders and their records, points, what was settled, delivery status, ratings and reviews</td><td>To run the marketplace, keep the records the law requires, keep track of what was settled between shops, riders and us, and resolve disputes</td></tr>
+    <tr><td>Shop pairs and Settle Later: limit, open orders, due dates and points received</td><td>To let a wholesaler and a retailer settle on delivery or later, and keep the records. Both of them see these shared records</td></tr>
+    <tr><td>The products, photos, stock and points that wholesalers enter</td><td>To show their shop to retailers, after our approval</td></tr>
     <tr><td>A random identifier created by the app, a push-notification token, the app version, and IP addresses in security logs</td><td>To keep your account secure, sign you out of lost devices, and send you notifications</td></tr>
   </table>
   <p>The app reads your location only at the moment you confirm you are in your shop. It never follows your location, in the background or otherwise.</p>
@@ -85,7 +85,7 @@ export function privacyPage(o: PrivacyPageOptions): string {
     <li><strong>Service providers</strong> that run parts of the service for us under contract, only for that purpose:
         our server host, Cloudflare (network security and image storage), an SMS provider (sign-in codes), an email provider (codes and account emails),
         and Google Firebase Cloud Messaging (notifications).</li>
-    <li><strong>Authorities</strong>, when the law requires it, for example tax authorities for GST records.</li>
+    <li><strong>Authorities</strong>, when the law requires it.</li>
   </ul>
   <p>Ratings and reviews are shown to other business users with your first name only.</p>
 
@@ -93,7 +93,7 @@ export function privacyPage(o: PrivacyPageOptions): string {
   <ul>
     <li>Your account data is kept while your account is open. When you delete your account, your name, phone number, email, password,
         addresses, cart, wishlist, devices and sign-in sessions are erased.</li>
-    <li>Order and invoice records are kept for the period Indian GST law requires (currently about eight years), and used for nothing else.</li>
+    <li>Order records are kept for the period Indian law requires (currently about eight years), and used for nothing else.</li>
     <li>Sign-in codes expire within minutes. Security logs are kept only as long as needed to protect the service and investigate misuse.</li>
   </ul>
 

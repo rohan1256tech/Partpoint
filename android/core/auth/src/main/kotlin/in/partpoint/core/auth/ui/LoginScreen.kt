@@ -100,7 +100,7 @@ fun LoginScreen(
         OutlinedTextField(
             value = s.login,
             onValueChange = vm::onLogin,
-            label = { Text("User ID or mobile number") },
+            label = { Text("User ID or mobile number") }, placeholder = { Text("sharma.mobiles or 98765 43210") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
@@ -136,7 +136,7 @@ fun CredentialFields(
     OutlinedTextField(
         value = phone,
         onValueChange = { v -> onPhone(v.filter { it.isDigit() || it == '+' || it == ' ' }.take(16)) },
-        label = { Text("Mobile number") },
+        label = { Text("Mobile number") }, placeholder = { Text("98765 43210") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
         modifier = Modifier.fillMaxWidth(),
@@ -144,7 +144,7 @@ fun CredentialFields(
     OutlinedTextField(
         value = username,
         onValueChange = { onUsername(it.trim().lowercase().take(30)) },
-        label = { Text("Choose a user ID") },
+        label = { Text("Choose a user ID") }, placeholder = { Text("sharma.mobiles") },
         singleLine = true,
         isError = !usernameOk,
         supportingText = { Text("4 to 30 letters, numbers, dots or underscores, starting with a letter") },

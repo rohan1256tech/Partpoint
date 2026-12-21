@@ -153,8 +153,10 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   const users = new UsersService(db, sessions, notifications);
   const authenticate = createAuthGuard(db, signer);
   const images = storage ?? createStorage(env);
+  const settings = new SettingsService(db);
+  notifications.riderSettings = () => settings.get();
   const catalog = {
-    products: new ProductsService(db, images, notifications),
+    products: new ProductsService(db, images, notifications, settings),
     shops: new ShopsService(db, images),
     taxonomy: new TaxonomyService(db, images),
     storage: images,
@@ -180,8 +182,6 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   await app.register(wholesalerProductRoutes, { prefix: '/v1/wholesaler/products', ...catalog });
   await app.register(adminCatalogRoutes, { prefix: '/v1/admin', ...catalog });
 
-  const settings = new SettingsService(db);
-  notifications.riderPayDefault = async () => (await settings.get()).deliveryEarningPaise;
   const addresses = new AddressesService(db);
   const coupons = new CouponsService();
   const cart = new CartService(db, images, settings, coupons);

@@ -2,13 +2,19 @@ package `in`.partpoint.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,17 +41,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.google.android.gms.common.api.ResolvableApiException
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
+import com.google.android.gms.location.Priority
 import `in`.partpoint.core.network.ApiException
 import `in`.partpoint.core.ui.BrandColors
 import `in`.partpoint.core.ui.IconTile
 import `in`.partpoint.core.ui.PrimaryButton
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.SectionCard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 data class GeoPoint(val latitude: Double, val longitude: Double)
@@ -66,8 +81,34 @@ private suspend fun Context.locateWith(manager: LocationManager, provider: Strin
     }
 }
 
+@SuppressLint("MissingPermission")
+private suspend fun Context.googleLocation(): Location? = try {
+    withTimeoutOrNull(20_000) { LocationServices.getFusedLocationProviderClient(this@googleLocation).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await() }
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
+}
+
+/** The system's "Turn on location?" question, when location is off and the phone can ask it. */
+private suspend fun Context.turnOnRequest(): IntentSenderRequest? {
+    val wanted = LocationSettingsRequest.Builder().addLocationRequest(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000).build()).setAlwaysShow(true).build()
+    return try {
+        LocationServices.getSettingsClient(this).checkLocationSettings(wanted).await()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ResolvableApiException) {
+        IntentSenderRequest.Builder(e.resolution).build()
+    } catch (_: Exception) {
+        null
+    }
+}
+
 /** Asks every way the phone has of finding itself (GPS is weak indoors) and keeps the most exact answer. */
 private suspend fun Context.locate(): Location? = coroutineScope {
+    // Google's own finder combines GPS, Wi-Fi and mobile towers. Phones without it use the ways below.
+    googleLocation()?.takeIf { it.accuracy <= GOOD_ENOUGH_METRES }?.let { return@coroutineScope it }
     val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
     val providers = buildList {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
@@ -86,6 +127,10 @@ class ShopLocator internal constructor(private val begin: () -> Unit) {
     var message by mutableStateOf<String?>(null)
         internal set
 
+    /** Set when only the phone's settings can help; the message says why. */
+    var openSettings by mutableStateOf<(() -> Unit)?>(null)
+        internal set
+
     fun start() = begin()
 }
 
@@ -97,17 +142,24 @@ fun rememberShopLocator(onFound: suspend (GeoPoint) -> Unit): ShopLocator {
     val found by rememberUpdatedState(onFound)
     lateinit var locator: ShopLocator
 
+    fun settingsButton(intent: Intent): () -> Unit = {
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            // The message above already says what to do.
+        }
+    }
+
     fun find() {
         if (locator.busy) return
+        locator.openSettings = null
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        if (!LocationManagerCompat.isLocationEnabled(manager)) {
-            locator.message = "Turn on location on your phone, then try again."
-            return
-        }
         scope.launch {
             locator.busy = true
             locator.message = null
             try {
+                // Just after it is switched on, the phone needs a moment to report it.
+                for (i in 1..10) if (LocationManagerCompat.isLocationEnabled(manager)) break else delay(200)
                 val at = context.locate()
                 locator.message = when {
                     at == null -> "Couldn't find you. Step near a door or window and try again."
@@ -123,16 +175,41 @@ fun rememberShopLocator(onFound: suspend (GeoPoint) -> Unit): ShopLocator {
         }
     }
 
+    // The phone's own "Turn on location?" question: one tap turns it on without leaving the app.
+    val turnOn = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) find() else locator.message = "Location is still off. Tap again and choose \"Turn on\"."
+    }
+
+    fun begin() {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        if (LocationManagerCompat.isLocationEnabled(manager)) return find()
+        scope.launch {
+            val request = context.turnOnRequest()
+            if (request != null) {
+                locator.message = null
+                turnOn.launch(request)
+            } else if (LocationManagerCompat.isLocationEnabled(manager)) {
+                find()
+            } else {
+                locator.message = "Location is off on your phone. Turn it on, then come back and tap again."
+                locator.openSettings = settingsButton(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
+        }
+    }
+
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         when {
-            granted[Manifest.permission.ACCESS_FINE_LOCATION] == true -> find()
+            granted[Manifest.permission.ACCESS_FINE_LOCATION] == true -> begin()
             granted[Manifest.permission.ACCESS_COARSE_LOCATION] == true ->
                 locator.message = "Choose \"Precise\" location, so riders reach your door and not just your area."
-            else -> locator.message = "Location is off for Rabzo. You can allow it in your phone's app settings."
+            else -> {
+                locator.message = "Rabzo is not allowed to use your location. Allow it under Permissions in the settings, then tap again."
+                locator.openSettings = settingsButton(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            }
         }
     }
     val run by rememberUpdatedState {
-        if (context.has(Manifest.permission.ACCESS_FINE_LOCATION)) find()
+        if (context.has(Manifest.permission.ACCESS_FINE_LOCATION)) begin()
         else ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
     locator = remember { ShopLocator { run() } }
@@ -151,7 +228,7 @@ fun AtShopCard(why: String, onLocated: suspend (GeoPoint) -> Unit, onSkip: (() -
                 Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        locator.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        LocatorHelp(locator)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Yes, save this place", onClick = locator::start, loading = locator.busy, modifier = Modifier.weight(1f))
             if (onSkip != null) TextButton(onClick = onSkip, enabled = !locator.busy) { Text("Not now") }
@@ -178,6 +255,12 @@ fun ShopLocationField(point: GeoPoint?, onPoint: suspend (GeoPoint) -> Unit) {
                 Text(if (locator.busy) "Finding…" else if (point != null) "Update" else "Yes, use it")
             }
         }
-        locator.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        LocatorHelp(locator)
     }
+}
+
+@Composable
+private fun LocatorHelp(locator: ShopLocator) {
+    locator.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    locator.openSettings?.let { TextButton(onClick = it) { Text("Open settings") } }
 }

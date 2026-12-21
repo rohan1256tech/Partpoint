@@ -1,10 +1,9 @@
 import { Alert, Button, Group, Loader, NumberInput, Paper, Stack, Text, Title } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { PlatformSettings } from '../../api/types';
-import { PercentInput, UnitsInput } from '../../components/MoneyInput';
-import { units } from '../../lib/format';
+import { PercentInput, PointsInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 
 /** Platform-wide settings. Changes apply to new orders only; placed orders keep their amounts. */
@@ -33,61 +32,112 @@ function SettingsForm({ saved }: { saved: PlatformSettings }) {
 
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
 
+  const number = (key: Exclude<keyof PlatformSettings, 'commissionBps'>, label: string, description: string, min: number, max: number, suffix: string) => (
+    <WholeNumber label={label} description={description} min={min} max={max} suffix={suffix} value={form[key]} onChange={(n) => setForm({ ...form, [key]: n })} />
+  );
+
   return (
-    <Stack maw={560}>
+    <Stack maw={640}>
       <Title order={2}>Settings</Title>
       <Text size="sm" c="dimmed">
-        Changes apply to orders placed from now on. Existing orders keep their numbers. 1 unit = ₹1.
+        Every default the apps use is here. Points and shares apply to orders placed from now on; time limits apply at once.
       </Text>
-      <Paper withBorder p="md" radius="md">
-        <Stack>
-          <PercentInput
-            label="Rabzo commission"
-            description="Share of the goods in each delivered order that the shop owes Rabzo. Coupons are taken off it."
-            max={50}
-            bps={form.commissionBps}
-            onBps={(b) => setForm({ ...form, commissionBps: b ?? 0 })}
-          />
-          <UnitsInput
-            label="Delivery fee per order"
-            description="Added to each order. The shop receives it with the order and owes it to Rabzo."
-            max={1000}
-            paise={form.deliveryFeePaise}
-            onPaise={(p) => setForm({ ...form, deliveryFeePaise: p ?? 0 })}
-          />
-          <UnitsInput
-            label="Rider units per delivery"
-            description={`What a rider receives for each delivered order${form.deliveryFeePaise ? ` (delivery fee: ${units(form.deliveryFeePaise)})` : ''}.`}
-            max={1000}
-            paise={form.deliveryEarningPaise}
-            onPaise={(p) => setForm({ ...form, deliveryEarningPaise: p ?? 0 })}
-          />
-          <UnitsInput
-            label="Minimum order"
-            description="Smallest order from one shop, before coupons and the delivery fee. At least 500 units."
-            max={100000}
-            paise={form.minOrderPaise}
-            onPaise={(p) => setForm({ ...form, minOrderPaise: p ?? 50_000 })}
-          />
-          <NumberInput
-            label="Minutes to find a rider"
-            description="Riders are alerted again and again. After this many minutes the order also shows as needing your attention."
-            min={1}
-            max={60}
-            allowDecimal={false}
-            value={form.riderSearchMinutes}
-            onChange={(v) => setForm({ ...form, riderSearchMinutes: Math.min(60, Math.max(1, Number(v) || 5)) })}
-          />
-          <Group justify="flex-end">
-            <Button variant="default" disabled={!dirty} onClick={() => setForm(saved)}>
-              Reset
-            </Button>
-            <Button disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(form)}>
-              Save
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
+
+      <Section title="Orders and points">
+        <PointsInput
+          label="Minimum order"
+          description="Smallest order from one shop, before coupons and delivery. 0 = no minimum."
+          max={100000}
+          paise={form.minOrderPaise}
+          onPaise={(p) => setForm({ ...form, minOrderPaise: p ?? 0 })}
+        />
+        <PointsInput
+          label="Delivery points per order"
+          description="Added to each order. The shop receives them with the order and owes them to Rabzo. 0 = free delivery."
+          max={1000}
+          paise={form.deliveryFeePaise}
+          onPaise={(p) => setForm({ ...form, deliveryFeePaise: p ?? 0 })}
+        />
+        <PercentInput
+          label="Rabzo share"
+          description="Part of the goods in each delivered order that the shop owes Rabzo. Coupons are taken off it."
+          max={50}
+          bps={form.commissionBps}
+          onBps={(b) => setForm({ ...form, commissionBps: b ?? 0 })}
+        />
+        {number('settleLaterDays', 'Days to settle later', 'Filled in when you create a shop pair. You can change it for each pair.', 1, 365, 'days')}
+      </Section>
+
+      <Section title="Shops">
+        {number('shopWaitMinutes', 'Time for a shop to answer', 'After this, a new order shows as needing your attention.', 1, 240, 'minutes')}
+        {number('lowStockPieces', 'Low stock from', 'Wholesalers see a product as low on stock at this many pieces or fewer.', 0, 1000, 'pieces')}
+      </Section>
+
+      <Section title="Riders">
+        <PointsInput
+          label="Rider points per delivery"
+          description="What a rider receives for each delivered order."
+          max={1000}
+          paise={form.deliveryEarningPaise}
+          onPaise={(p) => setForm({ ...form, deliveryEarningPaise: p ?? 0 })}
+        />
+        {number('maxActiveDeliveries', 'Deliveries at the same time', 'The most one rider can have at once.', 1, 20, 'deliveries')}
+        {number('riderSearchMinutes', 'Time to find a rider', 'After this, a packed order also shows as needing your attention.', 1, 60, 'minutes')}
+        {number('offerRepeatMinutes', 'Ring riders again every', 'Until somebody takes the order.', 1, 30, 'minutes')}
+        {number('offerStopMinutes', 'Stop ringing after', 'The order stays in the riders’ list after this.', 5, 240, 'minutes')}
+        {number('riderWaitMinutes', 'Time for a chosen rider to accept', 'After this, an order you assigned shows as needing your attention.', 1, 60, 'minutes')}
+        {number('deliveryCodeTries', 'Tries for the delivery code', 'Wrong codes a rider can enter before only you can unlock the order.', 3, 20, 'tries')}
+      </Section>
+
+      <Group justify="flex-end">
+        <Button variant="default" disabled={!dirty} onClick={() => setForm(saved)}>
+          Reset
+        </Button>
+        <Button disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(form)}>
+          Save
+        </Button>
+      </Group>
     </Stack>
+  );
+}
+
+interface WholeNumberProps {
+  label: string;
+  description: string;
+  min: number;
+  max: number;
+  suffix: string;
+  value: number;
+  onChange: (n: number) => void;
+}
+
+/** Lets the admin clear the box and type; a number outside the limits is dropped when they leave it. */
+function WholeNumber({ min, max, suffix, value, onChange, description, ...props }: WholeNumberProps) {
+  const [typing, setTyping] = useState<string | number | null>(null);
+  return (
+    <NumberInput
+      {...props}
+      description={`${description} (${min} to ${max})`}
+      suffix={` ${suffix}`}
+      allowDecimal={false}
+      allowNegative={false}
+      value={typing ?? value}
+      onChange={(v) => {
+        setTyping(v);
+        if (v !== '' && Number(v) >= min && Number(v) <= max) onChange(Number(v));
+      }}
+      onBlur={() => setTyping(null)}
+    />
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Stack>
+        <Text fw={600}>{title}</Text>
+        {children}
+      </Stack>
+    </Paper>
   );
 }

@@ -1,7 +1,6 @@
 package `in`.partpoint.app.shop
 
 import kotlinx.serialization.Serializable
-import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -10,7 +9,6 @@ import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
-import retrofit2.http.Streaming
 
 // Models mirror backend/src/modules (catalog, orders, addresses, marketing, reviews). Money is integer paise.
 
@@ -94,8 +92,6 @@ data class ProductDetail(
     val name: String,
     val description: String? = null,
     val partNumber: String? = null,
-    val hsnCode: String? = null,
-    val gstRateBps: Int = 1800,
     val status: String = "active",
     val statusReason: String? = null,
     val ratingAvg: Double = 0.0,
@@ -350,7 +346,6 @@ interface ShopApi {
     @GET("v1/orders/{id}") suspend fun order(@Path("id") id: String): OrderDetail
     @POST("v1/orders/{id}/cancel") suspend fun cancelOrder(@Path("id") id: String, @Body body: ReasonBody): OrderDetail
 
-    @Streaming @GET("v1/orders/{id}/invoice.pdf") suspend fun invoice(@Path("id") id: String): ResponseBody
 
     @GET("v1/products/{id}/reviews") suspend fun productReviews(@Path("id") id: String, @Query("cursor") cursor: String? = null): Page<PublicReview>
 

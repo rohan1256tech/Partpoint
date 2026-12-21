@@ -23,7 +23,7 @@ import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/e
 import { distanceKm } from '../../lib/geo.js';
 import { escapeLike } from '../../lib/like.js';
 import { snapshotOf, type AddressesService, type AddressSnapshot } from '../addresses/addresses.js';
-import type { SettingsService } from '../settings/settings.service.js';
+import type { PlatformSettings, SettingsService } from '../settings/settings.service.js';
 import { loadVariantLines, type CartService } from './cart.service.js';
 import type { CouponsService } from './coupons.service.js';
 import type { listOrdersQuery, placeOrderBody } from './orders.schemas.js';
@@ -57,14 +57,11 @@ export interface PlacedOrders {
  * rider_waiting: the admin chose a rider who has not accepted.
  */
 export type Attention = 'shop_waiting' | 'no_rider' | 'rider_waiting';
-const SHOP_WAIT_MINUTES = 15;
-const RIDER_WAIT_MINUTES = 5;
-
-const ATTENTION = sql<Attention | null>`CASE
-  WHEN ${orders.status} IN ('placed', 'forwarded') AND ${orders.createdAt} < now() - make_interval(mins => ${SHOP_WAIT_MINUTES}::int) THEN 'shop_waiting'
+const attentionOf = (s: Pick<PlatformSettings, 'shopWaitMinutes' | 'riderWaitMinutes'>) => sql<Attention | null>`CASE
+  WHEN ${orders.status} IN ('placed', 'forwarded') AND ${orders.createdAt} < now() - make_interval(mins => ${s.shopWaitMinutes}::int) THEN 'shop_waiting'
   WHEN ${orders.status} = 'packed' AND ${orders.noRiderAt} IS NOT NULL THEN 'no_rider'
   WHEN ${orders.status} = 'assigned' AND ${orders.deliveryAcceptedAt} IS NULL
-    AND ${orders.updatedAt} < now() - make_interval(mins => ${RIDER_WAIT_MINUTES}::int) THEN 'rider_waiting'
+    AND ${orders.updatedAt} < now() - make_interval(mins => ${s.riderWaitMinutes}::int) THEN 'rider_waiting'
 END`;
 
 export interface OrderSummary {
@@ -397,7 +394,7 @@ export class OrdersService {
         shopName: retailerProfiles.shopName,
         itemCount: sql<number>`(SELECT count(*)::int FROM order_items oi WHERE oi.order_id = ${orders.id})`,
         supplyTotal: sql<string | null>`(SELECT sum(oi.supply_unit_price_paise * oi.qty) FROM order_items oi WHERE oi.order_id = ${orders.id})`,
-        attention: ATTENTION,
+        attention: attentionOf(await this.settings.get()),
       })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
@@ -417,7 +414,7 @@ export class OrdersService {
 
   async get(viewer: OrderViewer, userId: string, orderId: string): Promise<OrderDetail> {
     const [row] = await this.db
-      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName, attention: ATTENTION })
+      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName, attention: attentionOf(await this.settings.get()) })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
       .innerJoin(retailerProfiles, eq(retailerProfiles.userId, orders.retailerId))
@@ -570,12 +567,13 @@ export class OrdersService {
   // ================================================================ admin: what needs a person
 
   async attention() {
+    const attention = attentionOf(await this.settings.get());
     const [items, { rows }] = await Promise.all([
       this.db
         .select({
           id: orders.id,
           orderNumber: orders.orderNumber,
-          kind: ATTENTION,
+          kind: attention,
           retailer: retailerProfiles.shopName,
           wholesaler: wholesalerProfiles.businessName,
           createdAt: orders.createdAt,
@@ -585,7 +583,7 @@ export class OrdersService {
         .from(orders)
         .innerJoin(retailerProfiles, eq(retailerProfiles.userId, orders.retailerId))
         .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
-        .where(and(inArray(orders.status, ['placed', 'forwarded', 'packed', 'assigned']), sql`${ATTENTION} IS NOT NULL`))
+        .where(and(inArray(orders.status, ['placed', 'forwarded', 'packed', 'assigned']), sql`${attention} IS NOT NULL`))
         .orderBy(asc(orders.createdAt))
         .limit(100),
       this.db.execute<{ products: number; stock: number }>(sql`
@@ -623,7 +621,7 @@ export class OrdersService {
       if (o.settledAt) return; // a second tap changes nothing
       if (o.method === 'pay_later') throw conflict('USE_SETTLE_LATER', 'Record what you received on the Settle Later screen');
       if (o.method === 'on_delivery' && !o.collectedAt) {
-        throw conflict('NOT_COLLECTED', 'The rider has not collected this amount yet');
+        throw conflict('NOT_COLLECTED', 'The rider has not collected these points yet');
       }
       if (['placed', 'forwarded', 'cancelled'].includes(o.status)) {
         throw conflict('INVALID_STATUS_TRANSITION', 'Accept the order first');

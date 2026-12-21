@@ -90,7 +90,7 @@ import `in`.partpoint.core.ui.PrimaryButton
 import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
-import `in`.partpoint.core.ui.units
+import `in`.partpoint.core.ui.points
 import `in`.partpoint.core.ui.partIcon
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -202,7 +202,7 @@ private fun ShopHeading(shop: CartShop, onShop: (String) -> Unit) {
 @Composable
 private fun ShopFooter(shop: CartShop, minOrderPaise: Long, onShop: (String) -> Unit, onCheckout: () -> Unit) {
     SectionCard(highlight = shop.belowMinOrder) {
-        BillRow("Total from this shop", units(shop.subtotalPaise), emphasis = true)
+        BillRow("Total from this shop", points(shop.subtotalPaise), emphasis = true)
         if (shop.belowMinOrder) {
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { (shop.subtotalPaise.toFloat() / minOrderPaise.coerceAtLeast(1)).coerceIn(0f, 1f) },
@@ -211,7 +211,7 @@ private fun ShopFooter(shop: CartShop, minOrderPaise: Long, onShop: (String) -> 
                 modifier = Modifier.fillMaxWidth().height(8.dp),
             )
             Text(
-                "Add ${units((minOrderPaise - shop.subtotalPaise).coerceAtLeast(0))} more from this shop. The smallest order is ${units(minOrderPaise)} per shop.",
+                "Add ${points((minOrderPaise - shop.subtotalPaise).coerceAtLeast(0))} more from this shop. The smallest order is ${points(minOrderPaise)} per shop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -249,12 +249,12 @@ private fun LineCard(line: CartLine, vm: CartViewModel, onProduct: (String) -> U
                         Icon(Icons.Outlined.Delete, contentDescription = "Remove ${line.productName}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text("${line.variantName} · ${units(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${line.variantName} · ${points(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 issueText(line)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     QtyStepper(line.qty, { vm.setQty(line.variantId, it) }, min = line.minOrderQty.coerceAtLeast(1), max = line.stockQty.coerceAtLeast(line.qty))
                     Spacer(Modifier.weight(1f))
-                    Text(units(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(points(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -269,7 +269,7 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(20) },
-                label = { Text("Coupon code") },
+                label = { Text("Coupon code") }, placeholder = { Text("WELCOME10") },
                 leadingIcon = { Icon(Icons.Outlined.LocalOffer, null) },
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
@@ -285,7 +285,7 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
             }
         }
         when {
-            cart.coupon != null -> NoticeBanner("You save ${units(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
+            cart.coupon != null -> NoticeBanner("You save ${points(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
             cart.couponError != null && applied != null -> Text(cart.couponError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -293,13 +293,12 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
 
 @Composable
 private fun Totals(cart: Cart) {
-    SectionCard(title = "Units summary", icon = Icons.Outlined.Receipt) {
-        BillRow("Items (${cart.itemCount})", units(cart.subtotalPaise))
-        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + units(cart.discountPaise), valueColor = SavingGreen)
-        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else units(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
+    SectionCard(title = "Points summary", icon = Icons.Outlined.Receipt) {
+        BillRow("Items (${cart.itemCount})", points(cart.subtotalPaise))
+        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + points(cart.discountPaise), valueColor = SavingGreen)
+        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else points(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
         CardDivider()
-        BillRow("Total", units(cart.totalPaise), emphasis = true)
-        Text("1 unit = ₹1. Rates include GST, and a GST invoice comes with your order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BillRow("Total", points(cart.totalPaise), emphasis = true)
     }
 }
 
@@ -439,7 +438,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder, shopName: String)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CheckoutStep(3, "How do you want to settle?")
                                 if (shop.onDelivery) {
-                                    SettleChoice("Settle on delivery", "Hand ${units(cart.totalPaise)} to the delivery partner when your parts arrive. They pass it to ${shop.name}.", selected = settle == Settle.ON_DELIVERY, enabled = true) { wanted = Settle.ON_DELIVERY }
+                                    SettleChoice("Settle on delivery", "Hand ${points(cart.totalPaise)} to the delivery partner when your parts arrive. They pass it to ${shop.name}.", selected = settle == Settle.ON_DELIVERY, enabled = true) { wanted = Settle.ON_DELIVERY }
                                 }
                                 SettleChoice("Settle directly with the shop", "You and ${shop.name} agree how. Nothing to hand to the delivery partner.", selected = settle == Settle.DIRECT, enabled = true) { wanted = Settle.DIRECT }
                                 val later = s.data.later
@@ -459,7 +458,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder, shopName: String)
                         Column(Modifier.navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ErrorText(error)
                             PrimaryButton(
-                                "Send order · ${units(cart.totalPaise)}",
+                                "Send order · ${points(cart.totalPaise)}",
                                 enabled = selected != null && cart.canCheckout,
                                 loading = busy,
                                 onClick = {
@@ -511,18 +510,18 @@ fun AddressForm(initial: Address? = null, onSave: suspend (AddressInput) -> Unit
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (initial == null) "New address" else "Edit address", style = MaterialTheme.typography.titleSmall)
-            Field("Label (e.g. Shop, Godown)", label) { label = it.take(30) }
-            Field("Contact name", name, KeyboardCapitalization.Words) { name = it }
-            Field("Mobile number", phone, keyboard = androidx.compose.ui.text.input.KeyboardType.Phone, error = if (phone.isNotEmpty() && !phoneOk) "Enter a 10-digit mobile number" else null) { phone = it.filter { c -> c.isDigit() }.take(10) }
-            Field("Shop no., building, street", line1) { line1 = it }
-            Field("Landmark (optional)", landmark) { landmark = it }
+            Field("Label", label, hint = "Shop, Godown") { label = it.take(30) }
+            Field("Contact name", name, KeyboardCapitalization.Words, hint = "Ravi Sharma") { name = it }
+            Field("Mobile number", phone, hint = "98765 43210", keyboard = androidx.compose.ui.text.input.KeyboardType.Phone, error = if (phone.isNotEmpty() && !phoneOk) "Enter a 10-digit mobile number" else null) { phone = it.filter { c -> c.isDigit() }.take(10) }
+            Field("Shop no., building, street", line1, hint = "Shop 4, Main Road") { line1 = it }
+            Field("Landmark (optional)", landmark, hint = "Opposite the bus stand") { landmark = it }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("City", city, KeyboardCapitalization.Words, modifier = Modifier.weight(1f)) { city = it }
-                Field("PIN code", pincode, keyboard = androidx.compose.ui.text.input.KeyboardType.Number, modifier = Modifier.weight(1f), error = if (pincode.isNotEmpty() && !PINCODE.matches(pincode)) "6 digits" else null) {
+                Field("City", city, KeyboardCapitalization.Words, hint = "Nashik", modifier = Modifier.weight(1f)) { city = it }
+                Field("PIN code", pincode, hint = "422001", keyboard = androidx.compose.ui.text.input.KeyboardType.Number, modifier = Modifier.weight(1f), error = if (pincode.isNotEmpty() && !PINCODE.matches(pincode)) "6 digits" else null) {
                     pincode = it.filter { c -> c.isDigit() }.take(6)
                 }
             }
-            Field("State", stateName, KeyboardCapitalization.Words) { stateName = it }
+            Field("State", stateName, KeyboardCapitalization.Words, hint = "Maharashtra") { stateName = it }
             ShopLocationField(located ?: initial?.takeIf { it.hasLocation && it.line1 == line1.trim() && it.city == city.trim() && it.pincode == pincode }?.let { GeoPoint(it.latitude ?: 0.0, it.longitude ?: 0.0) }) { located = it }
             ErrorText(error)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -570,12 +569,14 @@ private fun Field(
     keyboard: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
     modifier: Modifier = Modifier.fillMaxWidth(),
     error: String? = null,
+    hint: String? = null,
     onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
+        placeholder = hint?.let { { Text(it) } },
         singleLine = true,
         isError = error != null,
         supportingText = error?.let { { Text(it) } },
@@ -594,7 +595,7 @@ fun OrderPlacedScreen(orderNumber: String, totalPaise: Long, shopName: String, o
             }
             Text("Order sent to $shopName", textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 20.dp))
             Text(
-                "$orderNumber · ${units(totalPaise)}",
+                "$orderNumber · ${points(totalPaise)}",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 6.dp),

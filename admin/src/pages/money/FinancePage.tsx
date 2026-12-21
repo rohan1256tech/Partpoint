@@ -4,15 +4,15 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { Payout, RiderBalance, RiderCollection, WholesalerBalance } from '../../api/types';
-import { UnitsInput } from '../../components/MoneyInput';
-import { count, dateTime, units } from '../../lib/format';
+import { PointsInput } from '../../components/MoneyInput';
+import { count, dateTime, points } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 import { rowLink } from '../../lib/rowLink';
 import { IconArrowsExchange } from '@tabler/icons-react';
 import { EmptyState } from '../../components/EmptyState';
 
 /**
- * Who still has to hand units to whom. Retailers settle with the shops, so a shop owes Rabzo its
+ * Who still has to hand points to whom. Retailers settle with the shops, so a shop owes Rabzo its
  * commission and the delivery fees; Rabzo owes riders their share. All of it moves outside the app
  * and is recorded here.
  */
@@ -22,9 +22,9 @@ export function FinancePage() {
       <Title order={2}>Settlements</Title>
       <Tabs defaultValue="wholesalers">
         <Tabs.List>
-          <Tabs.Tab value="wholesalers">Commission from shops</Tabs.Tab>
+          <Tabs.Tab value="wholesalers">Rabzo share from shops</Tabs.Tab>
           <Tabs.Tab value="collections">With riders now</Tabs.Tab>
-          <Tabs.Tab value="riders">Rider units</Tabs.Tab>
+          <Tabs.Tab value="riders">Rider points</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="wholesalers" pt="md">
           <Wholesalers />
@@ -53,7 +53,7 @@ function Collections() {
   if (rows.length === 0) {
     return (
       <EmptyState icon={IconArrowsExchange} title="Nothing to hand over">
-        When a rider collects units at the door, they stay here until the shop confirms it has them.
+        When a rider collects points at the door, they stay here until the shop confirms it has them.
       </EmptyState>
     );
   }
@@ -80,7 +80,7 @@ function Collections() {
             <Table.Td>{r.shop.name}</Table.Td>
             <Table.Td ta="right">{count(r.orders)}</Table.Td>
             <Table.Td ta="right" fw={700}>
-              {units(r.amountPaise)}
+              {points(r.amountPaise)}
             </Table.Td>
             <Table.Td>{dateTime(r.oldestAt)}</Table.Td>
           </Table.Tr>
@@ -104,14 +104,14 @@ function Wholesalers() {
   return (
     <Stack>
       <Text size="sm">
-        Commission and delivery fees due from all shops: <b>{units(totalDue)}</b>
+        Rabzo share and delivery points due from all shops: <b>{points(totalDue)}</b>
       </Text>
       <Table highlightOnHover>
         <Table.Thead>
           <Table.Tr>
             <Table.Th>Shop</Table.Th>
             <Table.Th ta="right">Delivered orders</Table.Th>
-            <Table.Th ta="right">Commission and fees</Table.Th>
+            <Table.Th ta="right">Rabzo share and delivery</Table.Th>
             <Table.Th ta="right">Received</Table.Th>
             <Table.Th ta="right">Due</Table.Th>
           </Table.Tr>
@@ -132,15 +132,15 @@ function Wholesalers() {
                       setSelected({ row: r, kind: 'payouts' });
                     }}
                   >
-                    Old orders: {units(r.balancePaise)} to give
+                    Old orders: {points(r.balancePaise)} to give
                   </Button>
                 )}
               </Table.Td>
               <Table.Td ta="right">{count(r.deliveredOrders)}</Table.Td>
-              <Table.Td ta="right">{units(r.commissionOwedPaise)}</Table.Td>
-              <Table.Td ta="right">{units(r.commissionReceivedPaise)}</Table.Td>
+              <Table.Td ta="right">{points(r.commissionOwedPaise)}</Table.Td>
+              <Table.Td ta="right">{points(r.commissionReceivedPaise)}</Table.Td>
               <Table.Td ta="right" fw={r.commissionDuePaise > 0 ? 700 : undefined}>
-                {units(r.commissionDuePaise)}
+                {points(r.commissionDuePaise)}
               </Table.Td>
             </Table.Tr>
           ))}
@@ -177,10 +177,10 @@ function SettleModal({ balance, kind, onClose }: { balance: WholesalerBalance; k
   const valid = !!amount && amount > 0 && amount <= due && reference.trim().length >= 4;
 
   return (
-    <Modal opened onClose={onClose} title={receiving ? `Commission from ${balance.businessName}` : `Old orders of ${balance.businessName}`} size="lg">
+    <Modal opened onClose={onClose} title={receiving ? `Rabzo share from ${balance.businessName}` : `Old orders of ${balance.businessName}`} size="lg">
       <Stack>
         <Text size="sm">
-          {receiving ? 'Due from the shop' : 'To give to the shop'}: <b>{units(due)}</b>
+          {receiving ? 'Due from the shop' : 'To give to the shop'}: <b>{points(due)}</b>
         </Text>
         {due > 0 ? (
           <>
@@ -188,7 +188,7 @@ function SettleModal({ balance, kind, onClose }: { balance: WholesalerBalance; k
               {receiving ? 'Once you have it, record it here with the transfer reference (UTR).' : 'Transfer it first, then record it here with the transfer reference (UTR).'}
             </Text>
             <Group grow>
-              <UnitsInput label="Units" required paise={amount} onPaise={setAmount} error={amount && amount > due ? 'More than is due' : undefined} />
+              <PointsInput label="Points" required paise={amount} onPaise={setAmount} error={amount && amount > due ? 'More than is due' : undefined} />
               <TextInput label="Transfer reference (UTR)" required value={reference} onChange={(e) => setReference(e.currentTarget.value)} maxLength={60} />
             </Group>
             <DateTimePicker label="Date" value={paidAt} onChange={(v) => setPaidAt(v ? new Date(v) : null)} maxDate={now} />
@@ -219,7 +219,7 @@ function SettleModal({ balance, kind, onClose }: { balance: WholesalerBalance; k
                 <Table.Tr key={p.id}>
                   <Table.Td>{dateTime(p.receivedAt ?? p.paidAt ?? '')}</Table.Td>
                   <Table.Td ff="monospace">{p.reference}</Table.Td>
-                  <Table.Td ta="right">{units(p.amountPaise)}</Table.Td>
+                  <Table.Td ta="right">{points(p.amountPaise)}</Table.Td>
                 </Table.Tr>
               ))}
             </Table.Tbody>
@@ -239,7 +239,7 @@ function Riders() {
   });
   const settle = useAction({
     run: (r: RiderBalance) => api.post<{ amountPaise: number; deliveries: number }>(`/v1/admin/finance/delivery/${r.partnerId}/settle`, { reference: reference.trim() }),
-    success: (res, r) => `Settled ${units(res.amountPaise)} for ${count(res.deliveries)} deliveries to ${r.name}`,
+    success: (res, r) => `Settled ${points(res.amountPaise)} for ${count(res.deliveries)} deliveries to ${r.name}`,
     invalidate: [['finance'], ['dashboard']],
     onDone: () => {
       setSettling(null);
@@ -253,14 +253,14 @@ function Riders() {
   return (
     <Stack>
       {rows.length === 0 ? (
-        <EmptyState icon={IconArrowsExchange} title="Riders have everything">Each delivered order adds the rider's units here.</EmptyState>
+        <EmptyState icon={IconArrowsExchange} title="Riders have everything">Each delivered order adds the rider's points here.</EmptyState>
       ) : (
         <Table>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Rider</Table.Th>
               <Table.Th ta="right">Deliveries to settle</Table.Th>
-              <Table.Th ta="right">Units to give</Table.Th>
+              <Table.Th ta="right">Points to give</Table.Th>
               <Table.Th />
             </Table.Tr>
           </Table.Thead>
@@ -269,7 +269,7 @@ function Riders() {
               <Table.Tr key={r.partnerId}>
                 <Table.Td fw={600}>{r.name}</Table.Td>
                 <Table.Td ta="right">{count(r.unpaidDeliveries)}</Table.Td>
-                <Table.Td ta="right">{units(r.unpaidPaise)}</Table.Td>
+                <Table.Td ta="right">{points(r.unpaidPaise)}</Table.Td>
                 <Table.Td ta="right">
                   <Button size="xs" variant="light" onClick={() => setSettling(r)}>
                     Settle
@@ -284,9 +284,9 @@ function Riders() {
         {settling && (
           <Stack>
             <Text size="sm">
-              Marks all {count(settling.unpaidDeliveries)} deliveries ({units(settling.unpaidPaise)}) as settled. Transfer the units to the rider first.
+              Marks all {count(settling.unpaidDeliveries)} deliveries ({points(settling.unpaidPaise)}) as settled. Transfer the points to the rider first.
             </Text>
-            <TextInput label="Transfer reference (UPI / UTR)" required value={reference} onChange={(e) => setReference(e.currentTarget.value)} maxLength={60} />
+            <TextInput label="Transfer reference" required value={reference} onChange={(e) => setReference(e.currentTarget.value)} maxLength={60} />
             <Group justify="flex-end">
               <Button onClick={() => settle.mutate(settling)} disabled={reference.trim().length < 4} loading={settle.isPending}>
                 Mark as settled
