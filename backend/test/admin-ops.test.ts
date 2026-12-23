@@ -211,7 +211,7 @@ describe('finance', () => {
     const [row] = (await http.get('/v1/admin/finance/wholesalers', admin)).json().items;
     expect(row).toMatchObject({ wholesalerId: wholesaler.id, deliveredOrders: 1, balancePaise: 0, commissionOwedPaise: 14_000, commissionDuePaise: 14_000 });
 
-    expect((await receive(14_001)).json()).toMatchObject({ code: 'RECEIPT_EXCEEDS_DUE', error: 'Only 140 points are due' });
+    expect((await receive(14_001)).json()).toMatchObject({ code: 'RECEIPT_EXCEEDS_DUE', error: 'Only ₹140 are due' });
     expect((await receive(10_000)).statusCode).toBe(201);
     const mine = (await http.get('/v1/wholesaler/finance', wholesaler.token)).json();
     expect(mine.balance).toMatchObject({ commissionReceivedPaise: 10_000, commissionDuePaise: 4_000 });
@@ -232,7 +232,7 @@ describe('finance', () => {
     expect(row).toMatchObject({ owedPaise: 190_000, balancePaise: 190_000, commissionDuePaise: 0 });
     const payout = (amountPaise: number) =>
       http.post(`/v1/admin/finance/wholesalers/${wholesaler.id}/payouts`, admin, { amountPaise, reference: 'UTR123456' });
-    expect((await payout(190_001)).json()).toMatchObject({ code: 'PAYOUT_EXCEEDS_BALANCE', error: 'The outstanding balance is 1,900 points' });
+    expect((await payout(190_001)).json()).toMatchObject({ code: 'PAYOUT_EXCEEDS_BALANCE', error: 'The outstanding balance is ₹1,900' });
     expect((await payout(190_000)).statusCode).toBe(201);
   });
 

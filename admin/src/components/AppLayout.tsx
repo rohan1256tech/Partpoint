@@ -18,6 +18,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
 import {
   IconArrowsExchange,
+  IconReplace,
   IconChecklist,
   IconCategory,
   IconChevronDown,
@@ -62,6 +63,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Dashboard', icon: IconGauge },
       { to: '/orders', label: 'Orders', icon: IconReceipt },
+      { to: '/replacements', label: 'Replacements', icon: IconReplace },
       { to: '/delivery-partners', label: 'Delivery partners', icon: IconTruckDelivery },
       { to: '/users', label: 'Users', icon: IconUsers },
     ],
@@ -85,7 +87,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     ],
   },
   {
-    group: 'Points and reports',
+    group: 'Money and reports',
     items: [
       { to: '/shop-pairs', label: 'Shop pairs', icon: IconBuildingStore },
       { to: '/settlements', label: 'Settlements', icon: IconArrowsExchange },

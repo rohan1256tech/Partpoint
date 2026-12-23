@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { PlatformSettings } from '../../api/types';
-import { PercentInput, PointsInput } from '../../components/MoneyInput';
+import { PercentInput, MoneyInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 
 /** Platform-wide settings. Changes apply to new orders only; placed orders keep their amounts. */
@@ -40,19 +40,19 @@ function SettingsForm({ saved }: { saved: PlatformSettings }) {
     <Stack maw={640}>
       <Title order={2}>Settings</Title>
       <Text size="sm" c="dimmed">
-        Every default the apps use is here. Points and shares apply to orders placed from now on; time limits apply at once.
+        Every default the apps use is here. Prices and shares apply to orders placed from now on; time limits apply at once.
       </Text>
 
-      <Section title="Orders and points">
-        <PointsInput
+      <Section title="Orders and prices">
+        <MoneyInput
           label="Minimum order"
           description="Smallest order from one shop, before coupons and delivery. 0 = no minimum."
           max={100000}
           paise={form.minOrderPaise}
           onPaise={(p) => setForm({ ...form, minOrderPaise: p ?? 0 })}
         />
-        <PointsInput
-          label="Delivery points per order"
+        <MoneyInput
+          label="Delivery fee per order"
           description="Added to each order. The shop receives them with the order and owes them to Rabzo. 0 = free delivery."
           max={1000}
           paise={form.deliveryFeePaise}
@@ -70,12 +70,13 @@ function SettingsForm({ saved }: { saved: PlatformSettings }) {
 
       <Section title="Shops">
         {number('shopWaitMinutes', 'Time for a shop to answer', 'After this, a new order shows as needing your attention.', 1, 240, 'minutes')}
+        {number('packMinutes', 'Time to pack an order', 'Used for the arrival time retailers see while tracking.', 1, 240, 'minutes')}
         {number('lowStockPieces', 'Low stock from', 'Wholesalers see a product as low on stock at this many pieces or fewer.', 0, 1000, 'pieces')}
       </Section>
 
       <Section title="Riders">
-        <PointsInput
-          label="Rider points per delivery"
+        <MoneyInput
+          label="Rider pay per delivery"
           description="What a rider receives for each delivered order."
           max={1000}
           paise={form.deliveryEarningPaise}
@@ -86,7 +87,12 @@ function SettingsForm({ saved }: { saved: PlatformSettings }) {
         {number('offerRepeatMinutes', 'Ring riders again every', 'Until somebody takes the order.', 1, 30, 'minutes')}
         {number('offerStopMinutes', 'Stop ringing after', 'The order stays in the riders’ list after this.', 5, 240, 'minutes')}
         {number('riderWaitMinutes', 'Time for a chosen rider to accept', 'After this, an order you assigned shows as needing your attention.', 1, 60, 'minutes')}
+        {number('riderSpeedKmh', 'Rider speed', 'Average speed in the city, used for the arrival time retailers see.', 5, 80, 'km/h')}
         {number('deliveryCodeTries', 'Tries for the delivery code', 'Wrong codes a rider can enter before only you can unlock the order.', 3, 20, 'tries')}
+      </Section>
+
+      <Section title="Replacements">
+        {number('replacementWindowHours', 'Time to ask for a replacement', 'Counted from delivery. 0 turns replacements off.', 0, 720, 'hours')}
       </Section>
 
       <Group justify="flex-end">

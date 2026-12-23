@@ -31,6 +31,12 @@ export const SettingsSchema = z.object({
   lowStockPieces: z.number().int().min(0).max(1000),
   /** Days to settle, filled in for a new shop pair. */
   settleLaterDays: z.number().int().min(1).max(365),
+  /** Hours after delivery during which a retailer can ask for a replacement (0 = replacements off). */
+  replacementWindowHours: z.number().int().min(0).max(720),
+  /** Typical minutes a shop takes to pack an accepted order; used for the delivery estimate. */
+  packMinutes: z.number().int().min(1).max(240),
+  /** Average rider speed in km/h, for the delivery estimate. */
+  riderSpeedKmh: z.number().int().min(5).max(80),
 });
 export type PlatformSettings = z.infer<typeof SettingsSchema>;
 export const settingsPatch = SettingsSchema.partial().strict();
@@ -49,6 +55,9 @@ export const DEFAULT_SETTINGS: PlatformSettings = {
   riderWaitMinutes: 5,
   lowStockPieces: 5,
   settleLaterDays: 15,
+  replacementWindowHours: 48,
+  packMinutes: 20,
+  riderSpeedKmh: 20,
 };
 
 const CACHE_MS = 60_000;

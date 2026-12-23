@@ -26,7 +26,7 @@ describe('bulk pricing', () => {
   });
 
   it('rejects inconsistent pricing', () => {
-    expect(pricingProblems({ ...v, pricePaise: 13_000 })).toContain('The points cannot be higher than the list points');
+    expect(pricingProblems({ ...v, pricePaise: 13_000 })).toContain('The price cannot be higher than the list price');
     expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 10_000 }] })[0]).toMatch(/must be lower/);
     expect(pricingProblems({ ...v, slabs: [{ minQty: 10, pricePaise: 9_000 }, { minQty: 20, pricePaise: 9_500 }] })[0]).toMatch(/must be lower/);
     expect(pricingProblems({ ...v, minOrderQty: 10, slabs: [{ minQty: 10, pricePaise: 9_000 }] })[0]).toMatch(/minimum order/);

@@ -1,8 +1,8 @@
-/** Paise → "1,23,456.5 points" (Indian digit grouping; 1 point = 100 paise). */
-export function points(paise: number, opts: { decimals?: boolean } = {}): string {
+/** Paise → "₹1,23,456.50" (Indian digit grouping). */
+export function rupees(paise: number, opts: { decimals?: boolean } = {}): string {
   const decimals = (opts.decimals ?? true) && paise % 100 !== 0;
   const n = new Intl.NumberFormat('en-IN', { minimumFractionDigits: decimals ? 2 : 0, maximumFractionDigits: decimals ? 2 : 0 }).format(paise / 100);
-  return `${n} ${n === '1' ? 'point' : 'points'}`;
+  return `₹${n}`;
 }
 
 export function count(n: number): string {

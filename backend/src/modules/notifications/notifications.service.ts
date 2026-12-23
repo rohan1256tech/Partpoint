@@ -3,7 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { deliveryProfiles, orders, pushTokens, users, wholesalerProfiles } from '../../db/schema.js';
 import type { PushMessage, PushSender } from '../../lib/push.js';
-import { points } from '../../lib/points.js';
+import { rupees } from '../../lib/money.js';
 
 /** A rider can hold this many deliveries at once; beyond it they are not offered more. */
 
@@ -128,7 +128,7 @@ export class NotificationService {
             .where(and(eq(orders.id, orderId), eq(orders.status, 'packed'), isNull(orders.noRiderAt)));
         }
         await this.deliver(riders, {
-          title: pay > 0 ? `New delivery · ${points(pay)}` : 'New delivery near you',
+          title: pay > 0 ? `New delivery · ${rupees(pay)}` : 'New delivery near you',
           body: `Pick up from ${o.businessName}, ${o.city}. Deliver to ${drop.city ?? ''} ${drop.pincode ?? ''}`.trim(),
           data: {
             type: 'job',

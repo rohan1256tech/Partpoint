@@ -408,6 +408,9 @@ export interface PlatformSettings {
   riderSearchMinutes: number;
   offerRepeatMinutes: number;
   offerStopMinutes: number;
+  replacementWindowHours: number;
+  packMinutes: number;
+  riderSpeedKmh: number;
   maxActiveDeliveries: number;
   deliveryCodeTries: number;
   shopWaitMinutes: number;
@@ -432,4 +435,20 @@ export interface DeletionRequest {
 export interface UserListItem extends PublicUser {
   businessName: string | null;
   loginPending?: boolean;
+}
+
+export interface Replacement {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  status: 'requested' | 'approved' | 'rejected' | 'completed' | 'cancelled';
+  reason: string;
+  photoUrls: string[];
+  items: { orderItemId: string; productName: string; variantName: string; qty: number }[];
+  decisionNote: string | null;
+  decidedAt: string | null;
+  replacementOrder: { id: string; orderNumber: string; status: string } | null;
+  retailer: { id: string; shopName: string };
+  wholesaler: { id: string; businessName: string };
+  createdAt: string;
 }

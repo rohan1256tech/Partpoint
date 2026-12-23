@@ -111,7 +111,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.humanize
 import `in`.partpoint.core.ui.orderStatusColor
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -190,7 +190,7 @@ private fun OrderRow(o: OrderSummary, onClick: () -> Unit) {
             }
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(o.wholesaler?.businessName ?: o.orderNumber, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                Text("${itemsLabel(o.itemCount)} · ${points(o.totalPaise)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${itemsLabel(o.itemCount)} · ${rupees(o.totalPaise)}", style = MaterialTheme.typography.bodyMedium)
                 Text(o.orderNumber, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(dateTime(o.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -223,6 +223,7 @@ fun friendlyStatus(status: String, cancelledBy: String? = null) = when (status) 
 class OrderDetailViewModel @Inject constructor(
     private val api: ShopApi,
     @ApplicationContext private val context: Context,
+    private val photos: `in`.partpoint.app.sell.PhotoUploader,
     handle: SavedStateHandle,
 ) : LoadingViewModel<OrderDetail>() {
     val id: String = checkNotNull(handle["id"])
@@ -248,6 +249,18 @@ class OrderDetailViewModel @Inject constructor(
         update { updated }
     }
 
+    /** Uploads the photos, then sends the request; reloads the order so the new status shows. */
+    suspend fun requestReplacement(items: List<ReplacementPick>, reason: String, uris: List<Uri>) {
+        val keys = uris.map { uri -> photos.upload(uri) { size -> api.replacementPhotoUrl(id, `in`.partpoint.app.sell.UploadRequest(size)) } }
+        apiCall { api.requestReplacement(id, ReplacementBody(items, reason, keys)) }
+        refreshQuietly()
+    }
+
+    suspend fun withdrawReplacement(replacementId: String) {
+        apiCall { api.withdrawReplacement(replacementId) }
+        refreshQuietly()
+    }
+
     suspend fun rate(productId: String, rating: Int, comment: String?) = apiCall { api.review(id, productId, ReviewBody(rating, comment)) }
 }
 
@@ -262,13 +275,14 @@ private fun stepIndex(status: String) = when (status) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (String) -> Unit, vm: OrderDetailViewModel = hiltViewModel()) {
+fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (String) -> Unit, onOrder: (String) -> Unit = {}, vm: OrderDetailViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmCancel by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
     RefreshOnOrderPush { vm.reload() }
     val status = (state as? Load.Ready)?.data?.status
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -314,13 +328,15 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                     } else {
                         if (o.arriving) {
                             NoticeBanner(
-                                if (o.collectPaise != null) "Please meet the delivery partner with your delivery code and ${points(o.collectPaise)}."
+                                if (o.collectPaise != null) "Please meet the delivery partner with your delivery code and ${rupees(o.collectPaise)}."
                                 else "Please meet the delivery partner with your delivery code. There's nothing to hand over.",
                                 title = "Almost there",
                                 tone = Tone.Warning,
                                 icon = Icons.Outlined.LocalShipping,
                             )
                         }
+                        o.replacementFor?.let { NoticeBanner("Free replacement for order ${it.orderNumber}. Hand the faulty parts to the delivery partner when the new ones arrive.", title = "Replacement order", tone = Tone.Info) }
+                        o.estimatedDeliveryAt?.let { ArrivalCard(it, o.status) }
                         if (o.deliveryOtp != null) DeliveryCode(o.deliveryOtp)
                         TrackingTimeline(o)
                     }
@@ -366,16 +382,33 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                         }
                     }
 
-                    SectionCard(title = "Points summary", icon = Icons.Outlined.Receipt) {
-                        BillRow("Items total", points(o.subtotalPaise))
-                        if (o.discountPaise > 0) BillRow("Coupon discount", "−" + points(o.discountPaise), valueColor = SavingGreen)
-                        BillRow("Delivery", if (o.deliveryFeePaise == 0L) "Free" else points(o.deliveryFeePaise), valueColor = if (o.deliveryFeePaise == 0L) SavingGreen else Color.Unspecified)
+                    SectionCard(title = "Bill summary", icon = Icons.Outlined.Receipt) {
+                        BillRow("Items total", rupees(o.subtotalPaise))
+                        if (o.discountPaise > 0) BillRow("Coupon discount", "−" + rupees(o.discountPaise), valueColor = SavingGreen)
+                        BillRow("Delivery", if (o.deliveryFeePaise == 0L) "Free" else rupees(o.deliveryFeePaise), valueColor = if (o.deliveryFeePaise == 0L) SavingGreen else Color.Unspecified)
                         CardDivider()
-                        BillRow("Total", points(o.totalPaise), emphasis = true)
+                        BillRow("Total", rupees(o.totalPaise), emphasis = true)
                         if (o.discountPaise > 0) {
-                            Text("You saved ${points(o.discountPaise)} on this order", style = MaterialTheme.typography.labelLarge, color = SavingGreen, fontWeight = FontWeight.SemiBold)
+                            Text("You saved ${rupees(o.discountPaise)} on this order", style = MaterialTheme.typography.labelLarge, color = SavingGreen, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                    ReplacementSection(
+                        o,
+                        onAsk = { asking = true },
+                        onWithdraw = {
+                            o.replacement?.let { r ->
+                                scope.launch {
+                                    try {
+                                        vm.withdrawReplacement(r.id)
+                                        snackbar.showSnackbar("Request withdrawn")
+                                    } catch (e: ApiException) {
+                                        snackbar.showSnackbar(e.message ?: "Couldn't withdraw the request")
+                                    }
+                                }
+                            }
+                        },
+                        onOrder = onOrder,
+                    )
                     if (o.payLater != null) PayLaterCard(o.payLater, "Settle directly with ${o.wholesaler?.businessName ?: "the shop"}. Nothing to hand to the delivery partner.")
                     else if (!cancelled) SettlementCard(o)
 
@@ -390,11 +423,26 @@ fun OrderDetailScreen(onBack: () -> Unit, onProduct: (String) -> Unit, onShop: (
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (o.status == "placed" || o.status == "forwarded") { // the server allows retailer cancellation until the order is confirmed
+                        if (o.status in setOf("placed", "forwarded", "accepted")) { // the server allows retailer cancellation until the shop has packed it
                             TextButton(onClick = { confirmCancel = true }) { Text("Cancel order", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    val shown = (state as? Load.Ready)?.data
+    if (asking && shown != null) {
+        val already = shown.replacement?.takeIf { it.status in setOf("requested", "approved", "completed") }?.items?.associate { it.orderItemId to it.qty } ?: emptyMap()
+        ReplacementForm(shown, already, onClose = { asking = false }) { items, reason, uris ->
+            try {
+                vm.requestReplacement(items, reason, uris)
+                asking = false
+                snackbar.showSnackbar("Request sent to the shop")
+                null
+            } catch (e: ApiException) {
+                e.message ?: "Couldn't send the request"
             }
         }
     }
@@ -523,10 +571,10 @@ private fun SettlementCard(o: OrderDetail) {
     val shop = o.wholesaler?.businessName ?: "the shop"
     SectionCard {
         val (title, body) = when {
-            o.settledAt != null -> "Settled" to "$shop has confirmed receiving ${points(o.totalPaise)}."
-            o.collectedAt != null -> "Handed over on delivery" to "The delivery partner is passing ${points(o.totalPaise)} to $shop."
-            o.paymentMethod == "on_delivery" -> "Settle on delivery" to "Hand ${points(o.collectPaise ?: o.totalPaise)} to the delivery partner when your parts arrive."
-            else -> "Settle directly with the shop" to "Agree with $shop how you settle ${points(o.totalPaise)}. Nothing to hand to the delivery partner."
+            o.settledAt != null -> "Settled" to "$shop has confirmed receiving ${rupees(o.totalPaise)}."
+            o.collectedAt != null -> "Handed over on delivery" to "The delivery partner is passing ${rupees(o.totalPaise)} to $shop."
+            o.paymentMethod == "on_delivery" -> "Settle on delivery" to "Hand ${rupees(o.collectPaise ?: o.totalPaise)} to the delivery partner when your parts arrive."
+            else -> "Settle directly with the shop" to "Agree with $shop how you settle ${rupees(o.totalPaise)}. Nothing to hand to the delivery partner."
         }
         InfoRow(if (o.settledAt != null) Icons.Outlined.Check else Icons.Outlined.Handshake, "Settlement", title, detail = body)
     }
@@ -567,8 +615,8 @@ private fun ItemRow(i: OrderItem, delivered: Boolean, onProduct: (String) -> Uni
     val scope = rememberCoroutineScope()
     ItemLine(
         name = i.productName,
-        detail = "${i.variantName} · ${i.qty} × ${points(i.unitPricePaise)}",
-        amount = points(i.lineTotalPaise),
+        detail = "${i.variantName} · ${i.qty} × ${rupees(i.unitPricePaise)}",
+        amount = rupees(i.lineTotalPaise),
         onClick = { onProduct(i.productId) },
     ) {
         if (delivered) {

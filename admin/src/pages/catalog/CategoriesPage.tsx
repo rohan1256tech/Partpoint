@@ -25,6 +25,7 @@ import { Thumb } from '../../components/Thumb';
 import { rowLink } from '../../lib/rowLink';
 import { IconCategory } from '@tabler/icons-react';
 import { EmptyState } from '../../components/EmptyState';
+import { ConfirmDelete } from '../../components/ConfirmDelete';
 
 type Draft = { id?: string; name: string; slug: string; parentId: string | null; sortOrder: number; isActive: boolean; imageKey?: string; imageUrl: string | null };
 const EMPTY: Draft = { name: '', slug: '', parentId: null, sortOrder: 0, isActive: true, imageUrl: null };
@@ -53,6 +54,13 @@ export function CategoriesPage() {
       return d.id ? api.patch<Category>(`/v1/admin/categories/${d.id}`, body) : api.post<Category>('/v1/admin/categories', body);
     },
     success: (c: Category) => `Saved “${c.name}”`,
+    invalidate: [['categories']],
+    onDone: () => setDraft(null),
+  });
+
+  const remove = useAction({
+    run: (id: string) => api.del<void>(`/v1/admin/categories/${id}`),
+    success: 'Category deleted',
     invalidate: [['categories']],
     onDone: () => setDraft(null),
   });
@@ -133,6 +141,9 @@ export function CategoriesPage() {
               />
               <ImageUpload kind="categories" url={draft.imageUrl} onUploaded={(key, url) => setDraft({ ...draft, imageKey: key, imageUrl: url })} />
               <Group justify="flex-end">
+                {draft.id && (
+                  <ConfirmDelete what="this category" note="It must have no products or subcategories left." onConfirm={() => remove.mutate(draft.id!)} loading={remove.isPending} />
+                )}
                 <Button variant="default" onClick={() => setDraft(null)}>
                   Cancel
                 </Button>

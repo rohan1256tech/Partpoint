@@ -66,9 +66,9 @@ export function privacyPage(o: PrivacyPageOptions): string {
     <tr><td>Shop or business name, business registration number (if you gave one), business address (wholesalers), vehicle type and number (delivery partners)</td><td>To check that accounts belong to real businesses, and for the order records the law requires</td></tr>
     <tr><td>Delivery addresses with a contact name and phone number</td><td>To deliver your orders</td></tr>
     <tr><td>The location of your shop (latitude and longitude), only if you allow it when the app asks while you are in the shop</td><td>To show nearby shops, and to guide the delivery partner to the right place</td></tr>
-    <tr><td>Orders and their records, points, what was settled, delivery status, ratings and reviews</td><td>To run the marketplace, keep the records the law requires, keep track of what was settled between shops, riders and us, and resolve disputes</td></tr>
-    <tr><td>Shop pairs and Settle Later: limit, open orders, due dates and points received</td><td>To let a wholesaler and a retailer settle on delivery or later, and keep the records. Both of them see these shared records</td></tr>
-    <tr><td>The products, photos, stock and points that wholesalers enter</td><td>To show their shop to retailers, after our approval</td></tr>
+    <tr><td>Orders and their records, prices, what was settled, delivery status, ratings and reviews</td><td>To run the marketplace, keep the records the law requires, keep track of what was settled between shops, riders and us, and resolve disputes</td></tr>
+    <tr><td>Shop pairs and Settle Later: limit, open orders, due dates and amounts received</td><td>To let a wholesaler and a retailer settle on delivery or later, and keep the records. Both of them see these shared records</td></tr>
+    <tr><td>The products, photos, stock and prices that wholesalers enter</td><td>To show their shop to retailers, after our approval</td></tr>
     <tr><td>A random identifier created by the app, a push-notification token, the app version, and IP addresses in security logs</td><td>To keep your account secure, sign you out of lost devices, and send you notifications</td></tr>
   </table>
   <p>The app reads your location only at the moment you confirm you are in your shop. It never follows your location, in the background or otherwise.</p>

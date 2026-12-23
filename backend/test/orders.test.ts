@@ -320,7 +320,7 @@ describe('coupons and settings', () => {
 
   it('explains why a coupon does not apply', async () => {
     await http.put(`/v1/cart/items/${display}`, retailer.token, { qty: 1 });
-    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json().couponError).toMatch(/Add 620 points more/);
+    expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json().couponError).toMatch(/Add ₹620 more/);
     await http.put(`/v1/cart/items/${battery}`, retailer.token, { qty: 2 });
     expect((await http.get('/v1/cart?couponCode=WELCOME10', retailer.token)).json()).toMatchObject({ coupon: null, couponError: expect.stringMatching(/one shop/) });
   });
@@ -441,7 +441,7 @@ describe('settling', () => {
 
     // The rider must have it before the order can be closed.
     const early = await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp });
-    expect(early.json()).toMatchObject({ code: 'COLLECT_FIRST', error: 'Collect 760 points from the retailer, then confirm it' });
+    expect(early.json()).toMatchObject({ code: 'COLLECT_FIRST', error: 'Collect ₹760 from the retailer, then confirm it' });
     expect((await http.post(`/v1/wholesaler/orders/${id}/settled`, w1.token)).json().code).toBe('NOT_COLLECTED');
     expect((await http.post(`/v1/delivery/orders/${id}/deliver`, rider.token, { otp, collected: true })).json().status).toBe('delivered');
 

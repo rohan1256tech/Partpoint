@@ -79,7 +79,7 @@ import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.distance
 import `in`.partpoint.core.ui.hueFor
 import `in`.partpoint.core.ui.itemsLabel
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
@@ -350,7 +350,7 @@ private fun CartBar(shop: CartShop, onCart: () -> Unit) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.ShoppingCart, null)
             Spacer(Modifier.width(10.dp))
-            Text("${itemsLabel(shop.itemCount)} · ${points(shop.subtotalPaise)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("${itemsLabel(shop.itemCount)} · ${rupees(shop.subtotalPaise)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text("View cart", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
         }

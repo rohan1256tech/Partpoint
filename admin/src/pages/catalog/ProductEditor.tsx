@@ -25,11 +25,12 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../../api/client';
 import type { Brand, Category, Page, PresignedUpload, ProductDetail, UserListItem, Variant } from '../../api/types';
-import { PointsInput } from '../../components/MoneyInput';
+import { MoneyInput } from '../../components/MoneyInput';
 import { ZoomImage } from '../../components/ZoomImage';
-import { count, dateTime, points } from '../../lib/format';
+import { count, dateTime, rupees } from '../../lib/format';
 import { toWebp } from '../../lib/image';
 import { useAction } from '../../lib/mutations';
+import { ConfirmDelete } from '../../components/ConfirmDelete';
 import { changeText } from './changeText';
 import { ProductStatusBadge } from './ProductsPage';
 
@@ -62,9 +63,9 @@ const emptyVariant = (): VariantForm => ({ name: '', sku: '', mrpPaise: null, pr
 function variantProblems(v: VariantForm): string[] {
   const out: string[] = [];
   if (!v.name.trim()) out.push('Give the variant a name, e.g. “Black” or “With frame”');
-  if (!v.mrpPaise) out.push('Enter the list points');
-  if (!v.pricePaise) out.push('Enter the points');
-  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('The points cannot be higher than the list points');
+  if (!v.mrpPaise) out.push('Enter the list price');
+  if (!v.pricePaise) out.push('Enter the price');
+  if (v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise) out.push('The price cannot be higher than the list price');
   let prevQty = v.minOrderQty;
   let prevPrice = v.pricePaise ?? Infinity;
   for (const s of [...v.slabs].sort((a, b) => (a.minQty ?? 0) - (b.minQty ?? 0))) {
@@ -73,7 +74,7 @@ function variantProblems(v: VariantForm): string[] {
       break;
     }
     if (s.minQty <= prevQty) out.push(`Bulk quantity ${s.minQty} must be above ${prevQty}`);
-    else if (s.pricePaise >= prevPrice) out.push(`Bulk points for ${s.minQty}+ must be lower than the one before it`);
+    else if (s.pricePaise >= prevPrice) out.push(`Bulk price for ${s.minQty}+ must be lower than the one before it`);
     prevQty = s.minQty;
     prevPrice = s.pricePaise;
   }
@@ -130,7 +131,7 @@ export function ProductEditor({
       ) : !p ? (
         <Loader />
       ) : (
-        <EditProduct key={p.id} p={p} />
+        <EditProduct key={p.id} p={p} onDeleted={onClose} />
       )}
     </Drawer>
   );
@@ -169,7 +170,7 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
       <DetailsFields value={details} onChange={setDetails} withShop />
       <Divider label="Variants" labelPosition="left" />
       <Text size="sm" c="dimmed">
-        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Points are per piece.
+        One row per option the retailer can choose: colour, quality, with or without frame, pack size. Prices are per piece.
       </Text>
       {variants.map((v, i) => (
         <Paper key={i} withBorder p="sm" radius="md">
@@ -211,7 +212,7 @@ function NewProduct({ onCreated }: { onCreated: (id: string) => void }) {
 
 // ------------------------------------------------------------------------------------- edit
 
-function EditProduct({ p }: { p: ProductDetail }) {
+function EditProduct({ p, onDeleted }: { p: ProductDetail; onDeleted: () => void }) {
   const invalidate = [['products'], ['product', p.id], ['attention']];
   const [details, setDetails] = useState<DetailsForm>({
     // A product stays in its shop; only one without a shop can be given one.
@@ -242,6 +243,12 @@ function EditProduct({ p }: { p: ProductDetail }) {
     success: 'Sent back to the shop with your note',
     invalidate,
     onDone: () => setRejectReason(''),
+  });
+  const removeProduct = useAction({
+    run: () => api.del<{ removed: boolean }>(`/v1/admin/products/${p.id}`),
+    success: (r: { removed: boolean }) => (r.removed ? 'Product deleted' : 'Product deleted. It stays in past orders, hidden from everyone'),
+    invalidate: [['products'], ['attention']],
+    onDone: onDeleted,
   });
   const totalStock = p.variants.filter((v) => v.isActive).reduce((s, v) => s + v.stockQty, 0);
 
@@ -292,13 +299,14 @@ function EditProduct({ p }: { p: ProductDetail }) {
 
       <Divider label="Details" labelPosition="left" />
       <DetailsFields value={details} onChange={setDetails} withShop={!p.shop} />
-      <Group justify="flex-end">
+      <Group justify="space-between">
+        <ConfirmDelete what="this product" note="Retailers will no longer see it." onConfirm={() => removeProduct.mutate(undefined)} loading={removeProduct.isPending} />
         <Button variant="default" onClick={() => save.mutate(undefined)} loading={save.isPending} disabled={!details.name.trim() || !details.categoryId}>
           Save details
         </Button>
       </Group>
 
-      <Divider label="Variants, points and stock" labelPosition="left" />
+      <Divider label="Variants, prices and stock" labelPosition="left" />
       <VariantsSection p={p} />
     </Stack>
   );
@@ -423,9 +431,9 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
             )}
           </Group>
           <Text size="sm">
-            {points(v.pricePaise)}{' '}
+            {rupees(v.pricePaise)}{' '}
             <Text span size="xs" c="dimmed" td="line-through">
-              {points(v.mrpPaise)}
+              {rupees(v.mrpPaise)}
             </Text>
             {v.minOrderQty > 1 && (
               <Text span size="xs" c="dimmed">
@@ -436,7 +444,7 @@ function VariantCard({ v, onEdit }: { v: Variant; onEdit: () => void }) {
           </Text>
           {v.slabs.length > 0 && (
             <Text size="xs" c="dimmed">
-              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${points(s.pricePaise)}`).join(', ')}
+              Bulk: {v.slabs.map((s) => `${s.minQty}+ at ${rupees(s.pricePaise)}`).join(', ')}
             </Text>
           )}
         </div>
@@ -600,13 +608,13 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
         <TextInput label="SKU (optional)" placeholder="A15-BLK" value={v.sku} maxLength={60} onChange={(e) => onChange({ ...v, sku: e.currentTarget.value })} />
       </SimpleGrid>
       <SimpleGrid cols={4}>
-        <PointsInput label="List points" description="Shown crossed out" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
-        <PointsInput
-          label="Points"
+        <MoneyInput label="List price" description="Shown crossed out" paise={v.mrpPaise} onPaise={(mrpPaise) => onChange({ ...v, mrpPaise })} />
+        <MoneyInput
+          label="Price"
           description="What the retailer sees"
           paise={v.pricePaise}
           onPaise={(pricePaise) => onChange({ ...v, pricePaise })}
-          error={v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise ? 'Above list points' : undefined}
+          error={v.mrpPaise && v.pricePaise && v.pricePaise > v.mrpPaise ? 'Above list price' : undefined}
         />
         <NumberInput label="Stock" description="Pieces" min={0} max={1_000_000} allowDecimal={false} value={v.stockQty} onChange={(n) => onChange({ ...v, stockQty: Math.max(0, Number(n) || 0) })} />
         <NumberInput label="Minimum order" description="Pieces" min={1} allowDecimal={false} value={v.minOrderQty} onChange={(n) => onChange({ ...v, minOrderQty: Math.max(1, Number(n) || 1) })} />
@@ -625,9 +633,9 @@ function VariantFields({ value: v, onChange, withActive }: { value: VariantForm;
             onChange={(n) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, minQty: n === '' ? null : Number(n) } : x)) })}
             w={120}
           />
-          <PointsInput
+          <MoneyInput
             size="xs"
-            label={i === 0 ? 'Points each' : undefined}
+            label={i === 0 ? 'Price each' : undefined}
             paise={s.pricePaise}
             onPaise={(pricePaise) => onChange({ ...v, slabs: v.slabs.map((x, j) => (j === i ? { ...x, pricePaise } : x)) })}
             w={140}

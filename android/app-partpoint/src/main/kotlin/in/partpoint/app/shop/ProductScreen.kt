@@ -84,7 +84,7 @@ import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.date
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -219,7 +219,7 @@ private fun ProductBody(
                             FilterChip(
                                 selected = v.id == selectedId,
                                 onClick = { selectedId = v.id },
-                                label = { Text("${v.name} · ${points(v.pricePaise)}") },
+                                label = { Text("${v.name} · ${rupees(v.pricePaise)}") },
                                 enabled = v.stockQty > 0,
                             )
                         }
@@ -315,8 +315,8 @@ private fun ProductBody(
                             when {
                                 selected.stockQty <= 0 -> "Out of stock"
                                 inCart > 0 && qty == inCart -> "In cart"
-                                inCart > 0 -> "Update cart · ${points(selected.unitPriceAt(qty) * qty)}"
-                                else -> "Add · ${points(selected.unitPriceAt(qty) * qty)}"
+                                inCart > 0 -> "Update cart · ${rupees(selected.unitPriceAt(qty) * qty)}"
+                                else -> "Add · ${rupees(selected.unitPriceAt(qty) * qty)}"
                             },
                         )
                     }
@@ -362,7 +362,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
     val tiers = listOf(v.minOrderQty to v.pricePaise) + v.slabs.sortedBy { it.minQty }.map { it.minQty to it.pricePaise }
     val reached = tiers.lastOrNull { qty >= it.first }?.first
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-        Text("Buy more, fewer points each", style = MaterialTheme.typography.titleSmall)
+        Text("Buy more, pay less each", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tiers.forEach { (minQty, price) ->
                 val active = minQty == reached
@@ -373,7 +373,7 @@ private fun BulkPrices(v: Variant, qty: Int) {
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(points(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(rupees(price), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("$minQty+ pcs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

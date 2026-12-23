@@ -225,6 +225,7 @@ data class OrderSummary(
 
 @Serializable
 data class OrderItem(
+    val id: String = "",
     val productId: String,
     val variantId: String,
     val productName: String,
@@ -292,7 +293,41 @@ data class OrderDetail(
     /** 4-digit code the retailer gives the rider; shown once the goods are on the way. */
     val deliveryOtp: String? = null,
     val createdAt: String,
+    /** Rough arrival time while the order is on its way; null once delivered or cancelled. */
+    val estimatedDeliveryAt: String? = null,
+    /** Set when this is the free order that replaces parts of an earlier one. */
+    val replacementFor: OrderRef? = null,
+    /** The latest replacement request on this order, if any. */
+    val replacement: Replacement? = null,
+    /** Until when the retailer can still ask for a replacement; null when they cannot. */
+    val replaceableUntil: String? = null,
 )
+
+@Serializable data class OrderRef(val id: String, val orderNumber: String)
+
+@Serializable
+data class Replacement(
+    val id: String,
+    val orderId: String,
+    val orderNumber: String,
+    /** requested, approved, rejected, completed or cancelled. */
+    val status: String,
+    val reason: String,
+    val photoUrls: List<String> = emptyList(),
+    val items: List<ReplacementItem>,
+    val decisionNote: String? = null,
+    val decidedAt: String? = null,
+    val replacementOrder: ReplacementOrder? = null,
+    val retailer: ReplacementShop,
+    val wholesaler: ReplacementWholesaler,
+    val createdAt: String,
+)
+@Serializable data class ReplacementItem(val orderItemId: String, val productName: String, val variantName: String = "", val qty: Int)
+@Serializable data class ReplacementOrder(val id: String, val orderNumber: String, val status: String)
+@Serializable data class ReplacementShop(val id: String, val shopName: String)
+@Serializable data class ReplacementWholesaler(val id: String, val businessName: String)
+@Serializable data class ReplacementPick(val orderItemId: String, val qty: Int)
+@Serializable data class ReplacementBody(val items: List<ReplacementPick>, val reason: String, val photoKeys: List<String> = emptyList())
 
 @Serializable data class ReasonBody(val reason: String? = null)
 @Serializable data class ReviewBody(val rating: Int, val comment: String? = null)
@@ -345,6 +380,9 @@ interface ShopApi {
     @GET("v1/orders") suspend fun orders(@Query("q") q: String? = null, @Query("scope") scope: String? = null, @Query("cursor") cursor: String? = null, @Query("limit") limit: Int = 50): Page<OrderSummary>
     @GET("v1/orders/{id}") suspend fun order(@Path("id") id: String): OrderDetail
     @POST("v1/orders/{id}/cancel") suspend fun cancelOrder(@Path("id") id: String, @Body body: ReasonBody): OrderDetail
+    @POST("v1/orders/{id}/replacement/photo-url") suspend fun replacementPhotoUrl(@Path("id") id: String, @Body body: `in`.partpoint.app.sell.UploadRequest): `in`.partpoint.app.sell.UploadTicket
+    @POST("v1/orders/{id}/replacement") suspend fun requestReplacement(@Path("id") id: String, @Body body: ReplacementBody): Replacement
+    @POST("v1/retailer/replacements/{id}/withdraw") suspend fun withdrawReplacement(@Path("id") id: String): Replacement
 
 
     @GET("v1/products/{id}/reviews") suspend fun productReviews(@Path("id") id: String, @Query("cursor") cursor: String? = null): Page<PublicReview>

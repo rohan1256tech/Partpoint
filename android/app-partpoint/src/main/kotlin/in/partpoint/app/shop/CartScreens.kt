@@ -90,7 +90,7 @@ import `in`.partpoint.core.ui.PrimaryButton
 import `in`.partpoint.core.ui.QtyStepper
 import `in`.partpoint.core.ui.RemoteImage
 import `in`.partpoint.core.ui.SavingGreen
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import `in`.partpoint.core.ui.partIcon
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -202,7 +202,7 @@ private fun ShopHeading(shop: CartShop, onShop: (String) -> Unit) {
 @Composable
 private fun ShopFooter(shop: CartShop, minOrderPaise: Long, onShop: (String) -> Unit, onCheckout: () -> Unit) {
     SectionCard(highlight = shop.belowMinOrder) {
-        BillRow("Total from this shop", points(shop.subtotalPaise), emphasis = true)
+        BillRow("Total from this shop", rupees(shop.subtotalPaise), emphasis = true)
         if (shop.belowMinOrder) {
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { (shop.subtotalPaise.toFloat() / minOrderPaise.coerceAtLeast(1)).coerceIn(0f, 1f) },
@@ -211,7 +211,7 @@ private fun ShopFooter(shop: CartShop, minOrderPaise: Long, onShop: (String) -> 
                 modifier = Modifier.fillMaxWidth().height(8.dp),
             )
             Text(
-                "Add ${points((minOrderPaise - shop.subtotalPaise).coerceAtLeast(0))} more from this shop. The smallest order is ${points(minOrderPaise)} per shop.",
+                "Add ${rupees((minOrderPaise - shop.subtotalPaise).coerceAtLeast(0))} more from this shop. The smallest order is ${rupees(minOrderPaise)} per shop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -249,12 +249,12 @@ private fun LineCard(line: CartLine, vm: CartViewModel, onProduct: (String) -> U
                         Icon(Icons.Outlined.Delete, contentDescription = "Remove ${line.productName}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text("${line.variantName} · ${points(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${line.variantName} · ${rupees(line.unitPricePaise)} each", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 issueText(line)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     QtyStepper(line.qty, { vm.setQty(line.variantId, it) }, min = line.minOrderQty.coerceAtLeast(1), max = line.stockQty.coerceAtLeast(line.qty))
                     Spacer(Modifier.weight(1f))
-                    Text(points(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(rupees(line.lineTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -285,7 +285,7 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
             }
         }
         when {
-            cart.coupon != null -> NoticeBanner("You save ${points(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
+            cart.coupon != null -> NoticeBanner("You save ${rupees(cart.coupon.discountPaise)} on this order.", title = "${cart.coupon.code} applied", tone = Tone.Success)
             cart.couponError != null && applied != null -> Text(cart.couponError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -293,12 +293,12 @@ private fun CouponBox(applied: String?, cart: Cart, apply: (String?) -> Unit) {
 
 @Composable
 private fun Totals(cart: Cart) {
-    SectionCard(title = "Points summary", icon = Icons.Outlined.Receipt) {
-        BillRow("Items (${cart.itemCount})", points(cart.subtotalPaise))
-        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + points(cart.discountPaise), valueColor = SavingGreen)
-        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else points(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
+    SectionCard(title = "Bill summary", icon = Icons.Outlined.Receipt) {
+        BillRow("Items (${cart.itemCount})", rupees(cart.subtotalPaise))
+        if (cart.discountPaise > 0) BillRow("Coupon discount", "−" + rupees(cart.discountPaise), valueColor = SavingGreen)
+        BillRow("Delivery", if (cart.deliveryFeePaise == 0L) "Free" else rupees(cart.deliveryFeePaise), valueColor = if (cart.deliveryFeePaise == 0L) SavingGreen else androidx.compose.ui.graphics.Color.Unspecified)
         CardDivider()
-        BillRow("Total", points(cart.totalPaise), emphasis = true)
+        BillRow("Total", rupees(cart.totalPaise), emphasis = true)
     }
 }
 
@@ -438,7 +438,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder, shopName: String)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CheckoutStep(3, "How do you want to settle?")
                                 if (shop.onDelivery) {
-                                    SettleChoice("Settle on delivery", "Hand ${points(cart.totalPaise)} to the delivery partner when your parts arrive. They pass it to ${shop.name}.", selected = settle == Settle.ON_DELIVERY, enabled = true) { wanted = Settle.ON_DELIVERY }
+                                    SettleChoice("Settle on delivery", "Hand ${rupees(cart.totalPaise)} to the delivery partner when your parts arrive. They pass it to ${shop.name}.", selected = settle == Settle.ON_DELIVERY, enabled = true) { wanted = Settle.ON_DELIVERY }
                                 }
                                 SettleChoice("Settle directly with the shop", "You and ${shop.name} agree how. Nothing to hand to the delivery partner.", selected = settle == Settle.DIRECT, enabled = true) { wanted = Settle.DIRECT }
                                 val later = s.data.later
@@ -458,7 +458,7 @@ fun CheckoutScreen(onBack: () -> Unit, onPlaced: (PlacedOrder, shopName: String)
                         Column(Modifier.navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ErrorText(error)
                             PrimaryButton(
-                                "Send order · ${points(cart.totalPaise)}",
+                                "Send order · ${rupees(cart.totalPaise)}",
                                 enabled = selected != null && cart.canCheckout,
                                 loading = busy,
                                 onClick = {
@@ -595,7 +595,7 @@ fun OrderPlacedScreen(orderNumber: String, totalPaise: Long, shopName: String, o
             }
             Text("Order sent to $shopName", textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 20.dp))
             Text(
-                "$orderNumber · ${points(totalPaise)}",
+                "$orderNumber · ${rupees(totalPaise)}",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 6.dp),

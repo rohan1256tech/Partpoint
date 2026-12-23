@@ -309,7 +309,7 @@ try {
   if (spam) await call('POST', `/v1/reviews/${spam.id}/report`, rB.token, { reason: 'Contains a phone number and advertising' });
 
   await call('POST', '/v1/admin/coupons', admin, { code: 'WELCOME10', description: '10% off your first order', discountType: 'percent', discountValue: 1000, maxDiscountPaise: r(200), minOrderPaise: r(500), perUserLimit: 1, isActive: true });
-  await call('POST', '/v1/admin/coupons', admin, { code: 'BULK250', description: '250 points off orders above 5,000 points', discountType: 'flat', discountValue: r(250), minOrderPaise: r(5000), perUserLimit: 3, isActive: true });
+  await call('POST', '/v1/admin/coupons', admin, { code: 'BULK250', description: '₹250 off orders above ₹5,000', discountType: 'flat', discountValue: r(250), minOrderPaise: r(5000), perUserLimit: 3, isActive: true });
   INFO('1 reported review, 2 coupons');
 
   // Disable the seed operator: no password, no 2FA, marked deleted.

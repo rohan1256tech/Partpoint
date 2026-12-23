@@ -103,7 +103,7 @@ import `in`.partpoint.core.ui.SecureScreen
 import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.orderStatusColor
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -256,7 +256,7 @@ private fun OpenJobCard(j: OpenJob, busy: Boolean, enabled: Boolean, onTake: () 
                     Text("Ready ${dateTime(j.readySince)} · ${itemsLabel(j.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (j.earningPaise > 0) {
-                    Text(points(j.earningPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
+                    Text(rupees(j.earningPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SavingGreen)
                 }
             }
             Leg(Icons.Outlined.Storefront, "Pick up", j.pickup.businessName.orEmpty(), j.pickup.full())
@@ -291,7 +291,7 @@ private fun JobCard(j: Job, onClick: () -> Unit) {
 /** How far the trip is, and what to take at the door. */
 @Composable
 private fun JobFacts(distanceKm: Double?, collectPaise: Long?) {
-    val facts = listOfNotNull(distanceKm?.let { "${distance(it)} trip" }, collectPaise?.let { "Collect ${points(it)} at the door" })
+    val facts = listOfNotNull(distanceKm?.let { "${distance(it)} trip" }, collectPaise?.let { "Collect ${rupees(it)} at the door" })
     if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
 }
 
@@ -394,6 +394,14 @@ fun JobScreen(onBack: () -> Unit, vm: JobViewModel = hiltViewModel()) {
                         if (pickup != null && j.status in setOf("assigned", "picked_up")) {
                             PlaceCard("Pick up from", pickup.businessName ?: j.wholesaler.businessName.orEmpty(), pickup, context, highlight = j.status == "assigned" && j.deliveryAccepted)
                         }
+                        j.replacementFor?.let {
+                            `in`.partpoint.core.ui.NoticeBanner(
+                                if (j.status == "delivered") "Take the faulty parts back to ${j.wholesaler.businessName ?: "the shop"}."
+                                else "This replaces parts from order ${it.orderNumber}. Nothing to collect in money. At the door, take the faulty parts back and return them to the shop.",
+                                title = "Collect the faulty parts",
+                                tone = `in`.partpoint.core.ui.Tone.Warning,
+                            )
+                        }
                         if (j.status != "delivered") {
                             PlaceCard("Deliver to", j.retailer?.shopName ?: j.address.contactName.orEmpty(), j.address, context, highlight = j.status == "picked_up" || j.status == "out_for_delivery")
                         }
@@ -457,7 +465,7 @@ private fun StepBanner(j: Job) {
         j.status == "assigned" -> "Go to the pickup" to "Collect the parcel, tick each item, then tap Picked up."
         j.status == "picked_up" -> "Parcel collected" to "Start the delivery when you leave for the shop."
         j.status == "out_for_delivery" -> "Deliver the parcel" to "Hand it over, then ask the shop for their 4-digit delivery code."
-        j.status == "delivered" -> "Delivered" to "Well done. Your points for this job have been added."
+        j.status == "delivered" -> "Delivered" to "Well done. Your pay for this job has been added."
         j.status == "cancelled" -> "Cancelled" to "This order was cancelled. Nothing more to do."
         else -> riderStatus(j.status) to ""
     }
@@ -480,7 +488,7 @@ private fun StepBanner(j: Job) {
             {
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
                     Text(if (j.status == "delivered") "You got" else "For you", style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f))
-                    Text(points(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
+                    Text(rupees(pay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = `in`.partpoint.core.ui.BrandColors.Orange)
                 }
             }
         },
@@ -493,8 +501,8 @@ private fun CollectNotice(j: Job) {
     val collect = j.collectPaise
     if (collect != null && j.collectedAt == null) {
         NoticeBanner(
-            "Take ${points(collect)} from the shop before you hand over the parcel, then bring it to ${j.wholesaler.businessName ?: "the wholesaler"}.",
-            title = "Collect ${points(collect)} at the door",
+            "Take ${rupees(collect)} from the shop before you hand over the parcel, then bring it to ${j.wholesaler.businessName ?: "the wholesaler"}.",
+            title = "Collect ${rupees(collect)} at the door",
             tone = Tone.Warning,
         )
     } else {
@@ -569,7 +577,7 @@ private fun CodeEntry(busy: Boolean, collectPaise: Long?, onSubmit: (code: Strin
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(checked = collected, onCheckedChange = null)
-                Text("I have collected ${points(collectPaise)} from the shop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
+                Text("I have collected ${rupees(collectPaise)} from the shop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
             }
         }
         OutlinedTextField(

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, isNotNull, isNull, sql, sum } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
-import { deliveryEarnings, deliveryProfiles, orderEvents, orders, users, wholesalerProfiles } from '../../db/schema.js';
+import { deliveryEarnings, deliveryProfiles, orderEvents, orders, replacementRequests, users, wholesalerProfiles } from '../../db/schema.js';
 import type { AddressSnapshot } from '../addresses/addresses.js';
 import { audit } from '../../lib/audit.js';
 import { istBoundaries } from '../../lib/time.js';
@@ -9,7 +9,7 @@ import { checkDeliveryOtp } from '../orders/delivery-otp.js';
 import type { OrderStatus } from '../orders/orders.service.js';
 import type { NotificationService } from '../notifications/notifications.service.js';
 import { distanceKm } from '../../lib/geo.js';
-import { points } from '../../lib/points.js';
+import { rupees } from '../../lib/money.js';
 import type { SettingsService } from '../settings/settings.service.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -247,7 +247,7 @@ export class DeliveryService {
         .for('update');
       if (!o) throw notFound('ORDER_NOT_FOUND', 'Order not found');
       if (!['placed', 'forwarded', 'accepted', 'packed'].includes(o.status) || o.partner) {
-        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider points can only change before a rider takes the order');
+        throw conflict('RIDER_ALREADY_CHOSEN', 'Rider pay can only change before a rider takes the order');
       }
       const before = o.pay ?? (await this.settings.get()).deliveryEarningPaise;
       await tx.update(orders).set({ deliveryEarningPaise: riderPayPaise }).where(eq(orders.id, orderId));
@@ -381,7 +381,7 @@ export class DeliveryService {
       // Never includes the code itself: notifications show on locked screens.
       const ready =
         o.method === 'on_delivery'
-          ? `keep your delivery code and ${points(o.total)} ready.`
+          ? `keep your delivery code and ${rupees(o.total)} ready.`
           : 'keep your delivery code ready. There is nothing to give the rider.';
       this.notifications.notifyUsers([o.retailerId], {
         title: 'Your order is almost there',
@@ -411,7 +411,7 @@ export class DeliveryService {
       }
       const collects = o.paymentMethod === 'on_delivery';
       if (collects && !collected) {
-        throw conflict('COLLECT_FIRST', `Collect ${points(o.totalPaise)} from the retailer, then confirm it`);
+        throw conflict('COLLECT_FIRST', `Collect ${rupees(o.totalPaise)} from the retailer, then confirm it`);
       }
       if (o.deliveryOtpAttempts >= deliveryCodeTries) {
         throw tooManyRequests('DELIVERY_OTP_LOCKED', 'Too many wrong codes. Ask the admin to reset the code');
@@ -429,6 +429,8 @@ export class DeliveryService {
       const amountPaise = o.deliveryEarningPaise ?? (await this.settings.get()).deliveryEarningPaise;
       await tx.update(orders).set({ status: 'delivered', deliveredAt: now, ...(collects ? { collectedAt: now } : {}) }).where(eq(orders.id, orderId));
       await tx.insert(orderEvents).values({ orderId, status: 'delivered', actorId: partnerId });
+      // A replacement order delivered = the faulty parts were swapped; its request is done.
+      await tx.update(replacementRequests).set({ status: 'completed' }).where(eq(replacementRequests.replacementOrderId, orderId));
       await tx
         .insert(deliveryEarnings)
         .values({ deliveryPartnerId: partnerId, orderId, amountPaise })

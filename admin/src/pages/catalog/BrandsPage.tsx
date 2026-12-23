@@ -10,6 +10,7 @@ import { Thumb } from '../../components/Thumb';
 import { rowLink } from '../../lib/rowLink';
 import { IconTag } from '@tabler/icons-react';
 import { EmptyState } from '../../components/EmptyState';
+import { ConfirmDelete } from '../../components/ConfirmDelete';
 
 type Draft = { id?: string; name: string; slug: string; isActive: boolean; logoKey?: string; logoUrl: string | null };
 
@@ -34,6 +35,13 @@ export function BrandsPage() {
     },
     success: (b: Brand) => `Saved “${b.name}”`,
     invalidate: [['brands']],
+    onDone: () => setDraft(null),
+  });
+
+  const remove = useAction({
+    run: (id: string) => api.del<void>(`/v1/admin/brands/${id}`),
+    success: 'Brand deleted. Its products stay, without a brand',
+    invalidate: [['brands'], ['products']],
     onDone: () => setDraft(null),
   });
 
@@ -98,6 +106,7 @@ export function BrandsPage() {
               <Switch label="Visible to buyers" checked={draft.isActive} onChange={(e) => setDraft({ ...draft, isActive: e.currentTarget.checked })} />
               <ImageUpload kind="brands" url={draft.logoUrl} onUploaded={(key, url) => setDraft({ ...draft, logoKey: key, logoUrl: url })} />
               <Group justify="flex-end">
+                {draft.id && <ConfirmDelete what="this brand" onConfirm={() => remove.mutate(draft.id!)} loading={remove.isPending} />}
                 <Button variant="default" onClick={() => setDraft(null)}>
                   Cancel
                 </Button>

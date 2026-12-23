@@ -191,7 +191,7 @@ export class AccountService {
         .from(deliveryEarnings)
         .where(and(eq(deliveryEarnings.deliveryPartnerId, userId), isNull(deliveryEarnings.paidOutAt), sql`${deliveryEarnings.amountPaise} > 0`));
       if ((e?.n ?? 0) > 0) {
-        throw conflict('HAS_BALANCE', 'Your points are not yet settled. Please contact support to close your account');
+        throw conflict('HAS_BALANCE', 'Your account has amounts not yet settled. Please contact support to close your account');
       }
       const held = await tx.$count(orders, and(eq(orders.deliveryPartnerId, userId), isNotNull(orders.collectedAt), isNull(orders.settledAt)));
       if (held > 0) {

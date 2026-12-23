@@ -49,6 +49,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Receipt
@@ -108,7 +110,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.humanize
 import `in`.partpoint.core.ui.orderStatusColor
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -144,6 +146,8 @@ fun sellerStatus(status: String, cancelledBy: String? = null) = when (status) {
 class SellerOrdersViewModel @Inject constructor(private val api: SellerApi) : LoadingViewModel<List<OrderSummary>>() {
     private val _counts = MutableStateFlow<Map<SellerTab, Int>>(emptyMap())
     val counts: StateFlow<Map<SellerTab, Int>> = _counts.asStateFlow()
+    /** Replacement requests waiting for this shop's answer. */
+    val waitingReplacements = MutableStateFlow(0)
 
     private val query = MutableStateFlow("")
 
@@ -161,6 +165,7 @@ class SellerOrdersViewModel @Inject constructor(private val api: SellerApi) : Lo
     override suspend fun fetch(): List<OrderSummary> = coroutineScope {
         val q = searchTerm(query.value)
         val history = async { api.orders(q = q, scope = "history").items }
+        val replacements = async { runCatching { api.replacements("requested").items.size }.getOrDefault(0) }
         val open = mutableListOf<OrderSummary>()
         var cursor: String? = null
         do {
@@ -170,18 +175,20 @@ class SellerOrdersViewModel @Inject constructor(private val api: SellerApi) : Lo
         } while (cursor != null && open.size < 500)
         val all = open + history.await()
         _counts.value = SellerTab.entries.associateWith { t -> all.count { it.status in t.scope } }
+        waitingReplacements.value = replacements.await()
         all.distinctBy { it.id }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SellerOrdersScreen(onOrder: (String) -> Unit, vm: SellerOrdersViewModel = hiltViewModel(), place: ShopPlaceViewModel = hiltViewModel()) {
+fun SellerOrdersScreen(onOrder: (String) -> Unit, onReplacements: () -> Unit = {}, vm: SellerOrdersViewModel = hiltViewModel(), place: ShopPlaceViewModel = hiltViewModel()) {
     val shop by place.profile.collectAsStateWithLifecycle()
     val askPlace by place.ask.collectAsStateWithLifecycle()
     var text by rememberSaveable { mutableStateOf("") }
     val state by vm.state.collectAsStateWithLifecycle()
     val counts by vm.counts.collectAsStateWithLifecycle()
+    val waitingReplacements by vm.waitingReplacements.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(SellerTab.NEW) }
     LaunchedEffect(Unit) { vm.onQuery(text); vm.reload() }
@@ -192,6 +199,25 @@ fun SellerOrdersScreen(onOrder: (String) -> Unit, vm: SellerOrdersViewModel = hi
             NotificationPrompt("seller_orders", "Don't miss a new order", "Retailers are waiting once they order. Turn on notifications to hear about new orders right away.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             if (shop != null && shop?.location == null && askPlace) {
                 AtShopCard("We save this place, so delivery partners come straight to your door.", onLocated = place::save, onSkip = place::skip, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+            Surface(
+                onClick = onReplacements,
+                shape = RoundedCornerShape(16.dp),
+                color = if (waitingReplacements > 0) `in`.partpoint.core.ui.BrandColors.OrangeSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.SwapHoriz, null, tint = if (waitingReplacements > 0) `in`.partpoint.core.ui.BrandColors.Ink else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (waitingReplacements > 0) "$waitingReplacements replacement request${if (waitingReplacements == 1) "" else "s"} waiting for you" else "Replacement requests",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (waitingReplacements > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (waitingReplacements > 0) `in`.partpoint.core.ui.BrandColors.Ink else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             SearchField(text, { text = it; vm.onQuery(it) }, "Search order number, retailer or part", Modifier.padding(horizontal = 16.dp))
             PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 8.dp) {
@@ -273,7 +299,7 @@ private fun SellerOrderRow(o: OrderSummary, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(points(o.totalPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(rupees(o.totalPaise), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Text("${o.orderNumber} · ${dateTime(o.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (o.status != "cancelled" && o.status != "delivered") {
@@ -373,6 +399,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                         statusLabel = sellerStatus(o.status, o.cancelledBy),
                         progress = if (cancelled) null else sellerStep(o.status) to 5,
                     )
+                    o.replacementFor?.let { NoticeBanner("Free replacement for order ${it.orderNumber}. Nothing is collected. The delivery partner brings the faulty parts back to you.", title = "Replacement order", tone = Tone.Info) }
                     if (cancelled) {
                         NoticeBanner((o.cancelReason?.let { "$it. " } ?: "") + "The pieces are back in your stock.", title = if (o.cancelledBy == "wholesaler") "You rejected this order" else "Order cancelled", tone = Tone.Error)
                     } else {
@@ -387,8 +414,8 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                             if (idx > 0) CardDivider()
                             ItemLine(
                                 name = i.productName,
-                                detail = "${i.variantName} · ${points(i.unitPricePaise)} each",
-                                amount = points(i.lineTotalPaise),
+                                detail = "${i.variantName} · ${rupees(i.unitPricePaise)} each",
+                                amount = rupees(i.lineTotalPaise),
                                 leading = {
                                     Box(contentAlignment = Alignment.BottomEnd) {
                                         `in`.partpoint.core.ui.PartThumb(i.productName)
@@ -407,13 +434,13 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
                         }
                     }
 
-                    SectionCard(title = "Points", icon = Icons.Outlined.Receipt) {
-                        BillRow("Items", points(o.subtotalPaise))
-                        if (o.discountPaise > 0) BillRow("Rabzo coupon", "−" + points(o.discountPaise))
-                        if (o.deliveryFeePaise > 0) BillRow("Delivery", points(o.deliveryFeePaise))
+                    SectionCard(title = "Bill", icon = Icons.Outlined.Receipt) {
+                        BillRow("Items", rupees(o.subtotalPaise))
+                        if (o.discountPaise > 0) BillRow("Rabzo coupon", "−" + rupees(o.discountPaise))
+                        if (o.deliveryFeePaise > 0) BillRow("Delivery", rupees(o.deliveryFeePaise))
                         CardDivider()
-                        BillRow("Retailer settles", points(o.totalPaise), emphasis = true)
-                        o.commissionPaise?.takeIf { it > 0 }?.let { BillRow("Rabzo share", points(it)) }
+                        BillRow("Retailer settles", rupees(o.totalPaise), emphasis = true)
+                        o.commissionPaise?.takeIf { it > 0 }?.let { BillRow("Rabzo share", rupees(it)) }
                     }
                     val later = o.payLater
                     if (later != null) `in`.partpoint.app.shop.PayLaterCard(later, "The retailer settles with you. Record what you receive under Settlements.")
@@ -463,7 +490,7 @@ fun SellerOrderScreen(onBack: () -> Unit, vm: SellerOrderViewModel = hiltViewMod
         val total = (state as? Load.Ready)?.data?.totalPaise ?: 0
         AlertDialog(
             onDismissRequest = { settling = false },
-            title = { Text("Received ${points(total)}?") },
+            title = { Text("Received ${rupees(total)}?") },
             text = { Text("Confirm only when you have it. This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -508,20 +535,20 @@ private fun settleLabel(method: String) = when (method) {
     else -> "Settles directly"
 }
 
-/** How the points of this order reach the wholesaler, and the button that says they have. */
+/** How the money for this order reaches the wholesaler, and the button that says they have. */
 @Composable
 private fun SettleCard(o: OrderDetail, busy: Boolean, onReceived: () -> Unit) {
     val onDelivery = o.paymentMethod == "on_delivery"
     SectionCard {
         val (title, body) = when {
-            o.settledAt != null -> "Received" to "You marked ${points(o.totalPaise)} as received on ${dateTime(o.settledAt)}."
-            onDelivery && o.collectedAt != null -> "With the delivery partner" to "${o.deliveryPartner?.name ?: "The delivery partner"} has ${points(o.totalPaise)} for you."
-            onDelivery -> "Settles on delivery" to "The delivery partner takes ${points(o.collectPaise ?: o.totalPaise)} from the retailer and hands it to you."
-            else -> "Settles directly with you" to "Agree with the retailer how they settle ${points(o.totalPaise)}. The delivery partner takes nothing."
+            o.settledAt != null -> "Received" to "You marked ${rupees(o.totalPaise)} as received on ${dateTime(o.settledAt)}."
+            onDelivery && o.collectedAt != null -> "With the delivery partner" to "${o.deliveryPartner?.name ?: "The delivery partner"} has ${rupees(o.totalPaise)} for you."
+            onDelivery -> "Settles on delivery" to "The delivery partner takes ${rupees(o.collectPaise ?: o.totalPaise)} from the retailer and hands it to you."
+            else -> "Settles directly with you" to "Agree with the retailer how they settle ${rupees(o.totalPaise)}. The delivery partner takes nothing."
         }
         InfoRow(Icons.Outlined.Handshake, "Settlement", title, detail = body)
         val canMark = o.settledAt == null && o.status !in NEW_ORDER && (!onDelivery || o.collectedAt != null)
-        if (canMark) SecondaryButton(onClick = onReceived, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("I have received ${points(o.totalPaise)}") }
+        if (canMark) SecondaryButton(onClick = onReceived, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("I have received ${rupees(o.totalPaise)}") }
     }
 }
 
