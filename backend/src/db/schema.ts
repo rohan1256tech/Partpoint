@@ -254,6 +254,8 @@ export const categories = pgTable(
     imageKey: text(),
     sortOrder: integer().notNull().default(0),
     isActive: boolean().notNull().default(true),
+    /** Deleted by the admin; kept only because deleted products still point at it. */
+    deletedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -298,6 +300,8 @@ export const products = pgTable(
     statusReason: text(),
     ratingAvg: doublePrecision().notNull().default(0),
     ratingCount: integer().notNull().default(0),
+    /** Deleted by the admin. Kept (hidden for good) only because past orders point at it. */
+    deletedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -646,6 +650,8 @@ export const orders = pgTable(
     cancelledBy: text(),
     cancelReason: text(),
     deliveredAt: timestamp({ withTimezone: true }),
+    /** A free replacement for faulty parts of this earlier order (see replacement_requests). */
+    replacementForId: uuid().references((): AnyPgColumn => orders.id),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -929,4 +935,51 @@ export const accountDeletionRequests = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index('account_deletion_requests_status_idx').on(t.status, t.createdAt)],
+);
+
+// ---------------------------------------------------------------------------
+// Replacements
+// ---------------------------------------------------------------------------
+
+export const replacementStatus = pgEnum('replacement_status', ['requested', 'approved', 'rejected', 'completed', 'cancelled']);
+
+/**
+ * A retailer asks for faulty parts of a delivered order to be replaced. The wholesaler approves or
+ * rejects it; once approved, a free replacement order (orders.replacementForId) goes through the
+ * normal packing and delivery, and the rider takes the faulty parts back at the door.
+ */
+export const replacementRequests = pgTable(
+  'replacement_requests',
+  {
+    id: id(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id),
+    retailerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    wholesalerId: uuid()
+      .notNull()
+      .references(() => users.id),
+    status: replacementStatus().notNull().default('requested'),
+    /** Which order items and how many pieces of each. */
+    items: jsonb().$type<{ orderItemId: string; qty: number }[]>().notNull(),
+    reason: text().notNull(),
+    /** Photos of the faulty parts (storage keys). */
+    photoKeys: jsonb().$type<string[]>().notNull().default([]),
+    /** The shop's (or admin's) note when deciding. */
+    decisionNote: text(),
+    decidedBy: uuid().references(() => users.id),
+    decidedAt: timestamp({ withTimezone: true }),
+    replacementOrderId: uuid().references(() => orders.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('replacement_requests_order_idx').on(t.orderId),
+    index('replacement_requests_wholesaler_idx').on(t.wholesalerId, t.createdAt),
+    index('replacement_requests_retailer_idx').on(t.retailerId, t.createdAt),
+    // One open request per order at a time.
+    uniqueIndex('replacement_requests_open_uq').on(t.orderId).where(sql`${t.status} IN ('requested', 'approved')`),
+  ],
 );

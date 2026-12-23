@@ -115,6 +115,10 @@ export const adminCatalogRoutes: FastifyPluginAsync<Deps> = async (
   app.patch('/categories/:id', async (req) =>
     taxonomy.updateCategory(adminId(req), parse(idParams, req.params).id, parse(categoryUpdate, req.body), req.ip),
   );
+  app.delete('/categories/:id', async (req, reply) => {
+    await taxonomy.deleteCategory(adminId(req), parse(idParams, req.params).id, req.ip);
+    return reply.status(204).send();
+  });
 
   // ---- brands
   app.get('/brands', async () => ({ items: await taxonomy.listAllBrands() }));
@@ -124,6 +128,10 @@ export const adminCatalogRoutes: FastifyPluginAsync<Deps> = async (
   app.patch('/brands/:id', async (req) =>
     taxonomy.updateBrand(adminId(req), parse(idParams, req.params).id, parse(brandUpdate, req.body), req.ip),
   );
+  app.delete('/brands/:id', async (req, reply) => {
+    await taxonomy.deleteBrand(adminId(req), parse(idParams, req.params).id, req.ip);
+    return reply.status(204).send();
+  });
 
   // ---- products in every shop
   app.get('/products', async (req) => products.listAll(parse(adminProductsQuery, req.query)));
@@ -131,6 +139,7 @@ export const adminCatalogRoutes: FastifyPluginAsync<Deps> = async (
     reply.status(201).send(await products.create(adminId(req), parse(productCreate, req.body), req.ip)),
   );
   app.get('/products/:id', async (req) => products.getAny(parse(idParams, req.params).id));
+  app.delete('/products/:id', async (req) => products.remove(adminId(req), parse(idParams, req.params).id, req.ip));
   app.patch('/products/:id', async (req) =>
     products.update(adminId(req), parse(idParams, req.params).id, parse(productUpdate, req.body), req.ip),
   );

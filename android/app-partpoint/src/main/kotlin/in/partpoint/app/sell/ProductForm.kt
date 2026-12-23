@@ -155,14 +155,14 @@ data class VariantDraft(val name: String = "", val rate: String = "", val mrp: S
 internal fun VariantFields(d: VariantDraft, onChange: (VariantDraft) -> Unit) {
     OutlinedTextField(d.name, { onChange(d.copy(name = it.take(80))) }, label = { Text("Type (optional)") }, placeholder = { Text("Black, 5000 mAh, Original") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        NumberField("Points", d.rate, Modifier.weight(1f), hint = "1650") { onChange(d.copy(rate = it)) }
-        NumberField("List points", d.mrp, Modifier.weight(1f), hint = "2000") { onChange(d.copy(mrp = it)) }
+        NumberField("Price (₹)", d.rate, Modifier.weight(1f), hint = "1650") { onChange(d.copy(rate = it)) }
+        NumberField("List price (₹)", d.mrp, Modifier.weight(1f), hint = "2000") { onChange(d.copy(mrp = it)) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         NumberField("Pieces in stock", d.stock, Modifier.weight(1f), decimal = false, hint = "50") { onChange(d.copy(stock = it)) }
         NumberField("Minimum order", d.minOrder, Modifier.weight(1f), decimal = false, hint = "1") { onChange(d.copy(minOrder = it)) }
     }
-    Text("Points are per piece. List points are shown crossed out next to them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("Prices are per piece. The list price is shown crossed out next to it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     d.problem()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 }
 
@@ -264,7 +264,7 @@ private fun ProductForm(data: ProductFormData, vm: ProductFormViewModel, onSaved
                     Text("  Add photos")
                 }
 
-                FormSection("Points and stock")
+                FormSection("Price and stock")
                 variants.forEachIndexed { i, draft ->
                     SectionCard(
                         title = if (variants.size > 1) "Type ${i + 1}" else null,

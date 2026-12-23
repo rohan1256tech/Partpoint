@@ -97,7 +97,7 @@ import `in`.partpoint.core.ui.StatusPill
 import `in`.partpoint.core.ui.Tone
 import `in`.partpoint.core.ui.dateTime
 import `in`.partpoint.core.ui.partIcon
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -303,7 +303,7 @@ private fun ProductRow(p: ProductSummary, onClick: () -> Unit) {
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row {
-                    Text(p.minPricePaise?.let { points(it) } ?: "No points yet", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(p.minPricePaise?.let { rupees(it) } ?: "No price yet", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Text(
                         if (p.totalStock <= 0) "Out of stock" else pieces(p.totalStock),
                         style = MaterialTheme.typography.bodyMedium,
@@ -446,8 +446,8 @@ fun SellerProductScreen(onBack: () -> Unit, onEdit: () -> Unit, vm: SellerProduc
                     item { PhotoStrip(p, editable = !published, busy = busy, onAdd = { vm.addPhotos(it, tell) }, onRemove = { vm.removePhoto(it, tell) }) }
                     item {
                         Column {
-                            Text("Stock and points", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            if (published) Text("Fewer pieces and pausing apply at once. More pieces and new points go to Rabzo for approval. To change the name, photos or description, ask Rabzo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Stock and price", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (published) Text("Fewer pieces and pausing apply at once. More pieces and new prices go to Rabzo for approval. To change the name, photos or description, ask Rabzo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     items(p.variants, key = { it.id }) { v -> VariantCard(v, published, busy) { vm.saveVariant(v.id, it, tell) } }
@@ -494,11 +494,11 @@ private fun PhotoStrip(p: ProductDetail, editable: Boolean, busy: Boolean, onAdd
     }
 }
 
-/** "+20 pieces, new points 900": what a request asks for. */
+/** "+20 pieces, new price ₹900": what a request asks for. */
 internal fun changeText(addStock: Int, newPricePaise: Long?, newMrpPaise: Long?) = listOfNotNull(
     addStock.takeIf { it > 0 }?.let { "+${pieces(it)}" },
-    newPricePaise?.let { "new points ${points(it)}" },
-    newMrpPaise?.let { "list points ${points(it)}" },
+    newPricePaise?.let { "new price ${rupees(it)}" },
+    newMrpPaise?.let { "list price ${rupees(it)}" },
 ).joinToString(", ")
 
 private fun PendingChange.text() = changeText(addStock, newPricePaise, newMrpPaise)
@@ -536,8 +536,8 @@ private fun VariantCard(v: Variant, published: Boolean, busy: Boolean, onSave: (
         v.pendingChange?.let { NoticeBanner("${it.text()}. Asked on ${dateTime(it.createdAt)}. Saving a new change replaces it.", title = "Waiting for approval", icon = Icons.Outlined.HourglassTop) }
         NumberField("Pieces in stock", stock, Modifier.fillMaxWidth(), decimal = false, hint = "50") { stock = it }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Points", rate, Modifier.weight(1f), hint = "1650") { rate = it }
-            NumberField("List points", mrp, Modifier.weight(1f), hint = "2000") { mrp = it }
+            NumberField("Price (₹)", rate, Modifier.weight(1f), hint = "1650") { rate = it }
+            NumberField("List price (₹)", mrp, Modifier.weight(1f), hint = "2000") { mrp = it }
         }
         problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         if (changed) PrimaryButton(if (needsApproval) "Send for approval" else "Save", enabled = stockQty != null && problem == null, loading = busy, onClick = { onSave(patch) })
@@ -546,9 +546,9 @@ private fun VariantCard(v: Variant, published: Boolean, busy: Boolean, onSave: (
 
 /** What is wrong with the two amounts, if anything. The server checks the same. */
 internal fun rateProblem(ratePaise: Long?, mrpPaise: Long?): String? = when {
-    ratePaise == null || ratePaise <= 0 -> "Enter the points, e.g. 1650"
-    mrpPaise == null || mrpPaise <= 0 -> "Enter the list points"
-    ratePaise > mrpPaise -> "The points cannot be higher than the list points"
+    ratePaise == null || ratePaise <= 0 -> "Enter the price, e.g. 1650"
+    mrpPaise == null || mrpPaise <= 0 -> "Enter the list price"
+    ratePaise > mrpPaise -> "The price cannot be higher than the list price"
     else -> null
 }
 
@@ -611,7 +611,7 @@ fun RequestsScreen(onBack: () -> Unit, onProduct: (String) -> Unit, vm: Requests
             is Load.Ready -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { vm.reload(pullToRefresh = true) }, modifier = Modifier.padding(padding)) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (s.data.waiting.isEmpty() && s.data.done.isEmpty()) {
-                        item { Box(Modifier.padding(top = 32.dp)) { MessageState(Icons.Outlined.Inventory2, "No requests yet", "When you add pieces or change the points of a published product, Rabzo approves it first. It shows here.") } }
+                        item { Box(Modifier.padding(top = 32.dp)) { MessageState(Icons.Outlined.Inventory2, "No requests yet", "When you add pieces or change the price of a published product, Rabzo approves it first. It shows here.") } }
                     }
                     if (s.data.waiting.isNotEmpty()) item { Text("Waiting for approval", style = MaterialTheme.typography.titleSmall) }
                     items(s.data.waiting, key = { it.id }) { r -> RequestRow(r) { onProduct(r.product.id) } }

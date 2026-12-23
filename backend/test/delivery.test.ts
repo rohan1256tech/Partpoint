@@ -216,9 +216,9 @@ describe('open jobs (first rider to take it gets it)', () => {
     await http.patch('/v1/admin/settings', admin, { deliveryEarningPaise: 3_000 });
     const id = await packedOrder();
     await t.pushes();
-    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · 30 points']);
-    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · 30 points']);
-    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · 30 points')?.message;
+    expect(t.push.titlesFor('rider-device-token-0000000001')).toEqual(['New delivery · ₹30']);
+    expect(t.push.titlesFor('other-rider-device-token-0001')).toEqual(['New delivery · ₹30']);
+    const offer = t.push.sent.find((p) => p.message.title === 'New delivery · ₹30')?.message;
     expect(offer?.data).toMatchObject({ type: 'job', orderId: id, earningPaise: '3000', dropCity: 'Nashik', itemCount: '1' });
     expect(offer?.ttlSeconds).toBe(600);
     // Areas only in the popup: no street address or phone numbers.

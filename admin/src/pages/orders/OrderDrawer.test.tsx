@@ -70,8 +70,7 @@ describe('OrderDrawer', () => {
     expect(screen.getByText('Assign a rider')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /cancel order/i })).toBeDisabled(); // until a reason is typed
     expect(screen.queryByText(/gst|invoice/i)).not.toBeInTheDocument();
-    expect(screen.getByText('50 points')).toBeInTheDocument(); // commission
-    expect(document.body.textContent).not.toContain('₹');
+    expect(screen.getByText('₹50')).toBeInTheDocument(); // commission
   });
 
   it('says what to do when a shop does not answer', async () => {
@@ -81,7 +80,7 @@ describe('OrderDrawer', () => {
     expect(screen.queryByText('Assign a rider')).not.toBeInTheDocument();
   });
 
-  it('shows where points collected at the door are', async () => {
+  it('shows where money collected at the door are', async () => {
     show({
       ...base,
       status: 'delivered',
@@ -89,7 +88,7 @@ describe('OrderDrawer', () => {
       collectedAt: '2026-11-27T05:00:00Z',
       deliveryPartner: { id: 'd1', name: 'Raju', phone: null },
     });
-    expect(await screen.findByText(/Raju collected 1,000 points .* still has to hand it to the shop/)).toBeInTheDocument();
+    expect(await screen.findByText(/Raju collected ₹1,000 .* still has to hand it to the shop/)).toBeInTheDocument();
   });
 
   it('offers neither assignment nor cancellation once delivered', async () => {

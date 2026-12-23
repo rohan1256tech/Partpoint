@@ -73,6 +73,7 @@ data class ChangeRequest(
 @Serializable data class SignedUpload(val url: String, val headers: Map<String, String> = emptyMap())
 @Serializable data class UploadTicket(val objectKey: String, val upload: SignedUpload)
 @Serializable data class AttachImage(val objectKey: String)
+@Serializable data class NoteBody(val note: String? = null)
 
 @Serializable
 data class Balance(
@@ -90,7 +91,7 @@ data class Balance(
 @Serializable data class Payout(val id: String, val amountPaise: Long, val reference: String? = null, val paidAt: String)
 @Serializable data class Receipt(val id: String, val amountPaise: Long, val reference: String? = null, val receivedAt: String)
 
-/** A delivered order whose points have not reached the wholesaler yet. [rider] is set when the rider has them. */
+/** A delivered order whose money has not reached the wholesaler yet. [rider] is set when the rider has them. */
 @Serializable
 data class ToReceive(val orderId: String, val orderNumber: String, val retailer: String, val rider: String? = null, val amountPaise: Long, val deliveredAt: String)
 
@@ -154,13 +155,16 @@ interface SellerApi {
 
     @GET("v1/wholesaler/orders/{id}") suspend fun order(@Path("id") id: String): OrderDetail
     @POST("v1/wholesaler/orders/{id}/accept") suspend fun accept(@Path("id") id: String): OrderDetail
+    @GET("v1/wholesaler/replacements") suspend fun replacements(@Query("status") status: String? = null): `in`.partpoint.app.shop.Items<`in`.partpoint.app.shop.Replacement>
+    @POST("v1/wholesaler/replacements/{id}/approve") suspend fun approveReplacement(@Path("id") id: String, @Body body: NoteBody): `in`.partpoint.app.shop.Replacement
+    @POST("v1/wholesaler/replacements/{id}/reject") suspend fun rejectReplacement(@Path("id") id: String, @Body body: NoteBody): `in`.partpoint.app.shop.Replacement
     @POST("v1/wholesaler/orders/{id}/pack") suspend fun pack(@Path("id") id: String): OrderDetail
     /** The shop cannot take the order: it ends, the stock goes back and the retailer is told why. */
     @POST("v1/wholesaler/orders/{id}/reject") suspend fun reject(@Path("id") id: String, @Body body: RejectBody): OrderDetail
-    /** The wholesaler has the points of this order, from the rider or the retailer. */
+    /** The wholesaler has the money for this order, from the rider or the retailer. */
     @POST("v1/wholesaler/orders/{id}/settled") suspend fun settled(@Path("id") id: String): OrderDetail
 
-    // ---- points
+    // ---- money
     @GET("v1/wholesaler/finance") suspend fun finance(): FinanceView
     @GET("v1/wholesaler/reports/sales") suspend fun sales(@Query("from") from: String, @Query("to") to: String, @Query("format") format: String = "json"): SalesReport
     @GET("v1/wholesaler/pay-later") suspend fun payLater(@Query("state") state: String): PayLaterOverview

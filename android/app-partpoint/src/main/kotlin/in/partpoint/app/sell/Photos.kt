@@ -31,14 +31,22 @@ class PhotoUploader @Inject constructor(
     @BareClient private val client: OkHttpClient,
 ) {
     suspend fun add(productId: String, photo: Uri) = apiCall {
+        val key = put(photo) { size -> api.imageUpload(productId, UploadRequest(size)) }
+        api.attachImage(productId, AttachImage(key))
+    }
+
+    /** Shrinks and uploads one photo with a ticket from [ticket]; returns the stored photo's key. */
+    suspend fun upload(photo: Uri, ticket: suspend (sizeBytes: Int) -> UploadTicket): String = apiCall { put(photo, ticket) }
+
+    private suspend fun put(photo: Uri, ticket: suspend (Int) -> UploadTicket): String {
         val bytes = withContext(Dispatchers.IO) { webp(photo) } ?: throw ApiException.Http(400, "BAD_PHOTO", "This photo could not be opened. Choose another one.")
-        val ticket = api.imageUpload(productId, UploadRequest(bytes.size))
+        val t = ticket(bytes.size)
         withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(ticket.upload.url).put(bytes.toRequestBody("image/webp".toMediaType()))
-            ticket.upload.headers.forEach { (k, v) -> request.header(k, v) }
+            val request = Request.Builder().url(t.upload.url).put(bytes.toRequestBody("image/webp".toMediaType()))
+            t.upload.headers.forEach { (k, v) -> request.header(k, v) }
             client.newCall(request.build()).execute().use { if (!it.isSuccessful) throw ApiException.Http(it.code, "UPLOAD_FAILED", "The photo could not be uploaded. Try again.") }
         }
-        api.attachImage(productId, AttachImage(ticket.objectKey))
+        return t.objectKey
     }
 
     private fun webp(uri: Uri): ByteArray? {

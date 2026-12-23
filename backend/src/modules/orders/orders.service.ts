@@ -11,6 +11,7 @@ import {
   orders,
   productVariants,
   products,
+  replacementRequests,
   retailerProfiles,
   users,
   wholesalerProfiles,
@@ -33,6 +34,8 @@ import { deliveryOtp } from './delivery-otp.js';
 import type { Bill, PayLaterService } from '../paylater/paylater.js';
 import { commissionFor } from './pricing.js';
 import { ORDER_PREFIX } from '../../lib/brand.js';
+import { estimateDelivery } from './eta.js';
+import type { ReplacementsService, ReplacementView } from '../replacements/replacements.js';
 
 type OrderRow = typeof orders.$inferSelect;
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -139,6 +142,14 @@ export interface OrderDetail extends OrderSummary {
   } | null;
   /** Shop to delivery address in a straight line, when both have a location. */
   distanceKm: number | null;
+  /** When the order should arrive, while it is on its way (not shown to riders). */
+  estimatedDeliveryAt: string | null;
+  /** This is a free replacement for faulty parts of that earlier order. */
+  replacementFor: { id: string; orderNumber: string } | null;
+  /** The newest replacement request on this order, if any. */
+  replacement: ReplacementView | null;
+  /** Retailer only: they can ask for a replacement until then (null = not now). */
+  replaceableUntil: string | null;
 }
 
 /** Who may move an order from which states. ('forwarded' exists only on old orders.) */
@@ -146,12 +157,16 @@ const TRANSITIONS = {
   accept: { by: ['wholesaler'], from: ['placed', 'forwarded'], to: 'accepted' },
   reject: { by: ['wholesaler'], from: ['placed', 'forwarded', 'accepted'], to: 'cancelled' },
   pack: { by: ['wholesaler'], from: ['accepted'], to: 'packed' },
-  cancelByRetailer: { by: ['retailer'], from: ['placed', 'forwarded'], to: 'cancelled' },
+  // The retailer can change their mind until the shop has packed the order.
+  cancelByRetailer: { by: ['retailer'], from: ['placed', 'forwarded', 'accepted'], to: 'cancelled' },
   cancelByAdmin: { by: ['admin'], from: ['placed', 'forwarded', 'accepted', 'packed', 'assigned'], to: 'cancelled' },
 } as const satisfies Record<string, { by: readonly OrderViewer[]; from: readonly OrderStatus[]; to: OrderStatus }>;
 export type OrderAction = keyof typeof TRANSITIONS;
 
 export class OrdersService {
+  /** Set after construction (replacements create orders, so each needs the other). */
+  replacements?: ReplacementsService;
+
   constructor(
     private readonly db: Database,
     private readonly cart: CartService,
@@ -413,8 +428,9 @@ export class OrdersService {
   }
 
   async get(viewer: OrderViewer, userId: string, orderId: string): Promise<OrderDetail> {
+    const settings = await this.settings.get();
     const [row] = await this.db
-      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName, attention: attentionOf(await this.settings.get()) })
+      .select({ order: orders, businessName: wholesalerProfiles.businessName, shopName: retailerProfiles.shopName, attention: attentionOf(settings) })
       .from(orders)
       .leftJoin(wholesalerProfiles, eq(wholesalerProfiles.userId, orders.wholesalerId))
       .innerJoin(retailerProfiles, eq(retailerProfiles.userId, orders.retailerId))
@@ -467,6 +483,7 @@ export class OrdersService {
       : [];
 
     const bill = o.paymentMethod === 'pay_later' && viewer !== 'delivery' ? await this.payLater.bill(o.id) : null;
+    const replacement = viewer === 'delivery' ? null : ((await this.replacements?.forOrder(o.id)) ?? null);
 
     const supplyTotal = items.every((i) => i.supplyUnitPricePaise !== null)
       ? items.reduce((s, i) => s + (i.supplyUnitPricePaise as number) * i.qty, 0)
@@ -513,6 +530,26 @@ export class OrdersService {
           : null,
       pickup: pickup ?? null,
       distanceKm: pickup && fullAddress ? distanceKm(pickup, address) : null,
+      estimatedDeliveryAt:
+        viewer === 'delivery'
+          ? null
+          : (estimateDelivery({
+              status: o.status,
+              createdAt: o.createdAt,
+              reached: Object.fromEntries(events.map((e) => [e.status, e.createdAt])),
+              arriving: o.status === 'out_for_delivery' && o.arrivingNotifiedAt !== null,
+              distanceKm: pickup ? distanceKm(pickup, address) : null,
+              packMinutes: settings.packMinutes,
+              riderSpeedKmh: settings.riderSpeedKmh,
+            })?.toISOString() ?? null),
+      replacementFor: o.replacementForId
+        ? ((await this.db.select({ id: orders.id, orderNumber: orders.orderNumber }).from(orders).where(eq(orders.id, o.replacementForId)))[0] ?? null)
+        : null,
+      replacement,
+      replaceableUntil:
+        viewer === 'retailer' && this.replacements
+          ? ((await this.replacements.replaceableUntil(o, !!replacement && (replacement.status === 'requested' || replacement.status === 'approved')))?.toISOString() ?? null)
+          : null,
       items: items.map((i) => ({
         id: i.id,
         productId: i.productId,
@@ -621,7 +658,7 @@ export class OrdersService {
       if (o.settledAt) return; // a second tap changes nothing
       if (o.method === 'pay_later') throw conflict('USE_SETTLE_LATER', 'Record what you received on the Settle Later screen');
       if (o.method === 'on_delivery' && !o.collectedAt) {
-        throw conflict('NOT_COLLECTED', 'The rider has not collected these points yet');
+        throw conflict('NOT_COLLECTED', 'The rider has not collected this amount yet');
       }
       if (['placed', 'forwarded', 'cancelled'].includes(o.status)) {
         throw conflict('INVALID_STATUS_TRANSITION', 'Accept the order first');
@@ -649,7 +686,7 @@ export class OrdersService {
 
     const changed = await this.db.transaction(async (tx) => {
       const [o] = await tx
-        .select({ status: orders.status, wholesalerId: orders.wholesalerId, checkoutId: orders.checkoutId })
+        .select({ status: orders.status, wholesalerId: orders.wholesalerId, checkoutId: orders.checkoutId, replacementForId: orders.replacementForId })
         .from(orders)
         .where(and(eq(orders.id, orderId), this.scope(viewer, userId)))
         .for('update');
@@ -673,7 +710,7 @@ export class OrdersService {
         if (live.some((p) => !(rule.from as readonly OrderStatus[]).includes(p.status))) {
           throw conflict(
             'ORDER_PARTLY_PROCESSED',
-            'Part of this order is already being packed or delivered, so it cannot be cancelled now. Contact support for help',
+            'Part of this order is already packed, so it cannot be cancelled now. Contact support for help',
           );
         }
         targets = live;
@@ -690,7 +727,11 @@ export class OrdersService {
           .where(eq(orders.id, t.id));
         await tx.insert(orderEvents).values({ orderId: t.id, status: rule.to, actorId: userId, note });
         // Packed = ready to dispatch: the GST invoice is issued now.
-        if (rule.to === 'packed') await assignInvoice(tx, t.id);
+        if (rule.to === 'packed' && !o.replacementForId) await assignInvoice(tx, t.id);
+        // A cancelled replacement order closes its request; the retailer can ask again.
+        if (rule.to === 'cancelled' && o.replacementForId) {
+          await tx.update(replacementRequests).set({ status: 'cancelled' }).where(eq(replacementRequests.replacementOrderId, t.id));
+        }
         // Goods never left the wholesaler, so the stock goes back on sale.
         // Old orders that never reached a wholesaler had taken no stock.
         if (rule.to === 'cancelled' && t.wholesalerId) await this.restoreStock(tx, t.id);

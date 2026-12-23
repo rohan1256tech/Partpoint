@@ -56,6 +56,9 @@ data class Place(
 @Serializable data class JobItem(val productName: String, val variantName: String, val qty: Int)
 
 @Serializable
+data class ReplacedOrder(val id: String, val orderNumber: String)
+
+@Serializable
 data class Job(
     val id: String,
     val paymentMethod: String = "normal",
@@ -79,6 +82,8 @@ data class Job(
     /** What the rider gets for this delivery. */
     val riderPayPaise: Long? = null,
     val createdAt: String,
+    /** Set when this delivery replaces faulty parts: the rider takes the old ones back to the shop. */
+    val replacementFor: ReplacedOrder? = null,
 ) {
     /** Assigned but not yet accepted: an offer the rider can take or decline. */
     val isOffer get() = status == "assigned" && !deliveryAccepted

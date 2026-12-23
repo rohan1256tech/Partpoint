@@ -1,7 +1,7 @@
 import { and, count, eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { couponRedemptions, coupons } from '../../db/schema.js';
-import { points } from '../../lib/points.js';
+import { rupees } from '../../lib/money.js';
 import { couponDiscount } from './pricing.js';
 
 export type CouponResult =
@@ -24,7 +24,7 @@ export class CouponsService {
     if (c.startsAt && c.startsAt > now) return { ok: false, error: 'This coupon is not active yet' };
     if (c.endsAt && c.endsAt <= now) return { ok: false, error: 'This coupon has expired' };
     if (subtotalPaise < c.minOrderPaise) {
-      return { ok: false, error: `Add ${points(c.minOrderPaise - subtotalPaise)} more to use this coupon` };
+      return { ok: false, error: `Add ${rupees(c.minOrderPaise - subtotalPaise)} more to use this coupon` };
     }
 
     // A use counts while any part of its checkout is still live: cancelling the whole order gives

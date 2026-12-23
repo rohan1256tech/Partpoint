@@ -1,5 +1,6 @@
 import { Center, Loader } from '@mantine/core';
 import { lazy, Suspense } from 'react';
+import { ReplacementsPage } from './pages/orders/ReplacementsPage';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { useSession } from './auth/context';
 import { AppLayout } from './components/AppLayout';
@@ -48,6 +49,7 @@ export function App() {
             <Route index element={<DashboardPage />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="orders" element={<OrdersPage />} />
+            <Route path="replacements" element={<ReplacementsPage />} />
             <Route path="delivery-partners" element={<DeliveryPartnersPage />} />
             <Route path="catalog/categories" element={<CategoriesPage />} />
             <Route path="catalog/brands" element={<BrandsPage />} />

@@ -17,8 +17,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { DeliveryPartner, OrderDetail } from '../../api/types';
-import { dateTime, points } from '../../lib/format';
-import { PointsInput } from '../../components/MoneyInput';
+import { dateTime, rupees } from '../../lib/format';
+import { MoneyInput } from '../../components/MoneyInput';
 import { useAction } from '../../lib/mutations';
 import { OrderStatusBadge } from './OrderStatusBadge';
 import { ADMIN_CANCELLABLE, ASSIGNABLE, ATTENTION_LABEL, ORDER_STATUS_LABEL, SETTLE_LABEL, WRONG_CODES_SHOWN } from './orderStatus';
@@ -122,7 +122,7 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
           <Table.Tr>
             <Table.Th>Item</Table.Th>
             <Table.Th ta="right">Qty</Table.Th>
-            <Table.Th ta="right">Points</Table.Th>
+            <Table.Th ta="right">Amount</Table.Th>
             <Table.Th ta="right">Total</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -136,8 +136,8 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
                 </Text>
               </Table.Td>
               <Table.Td ta="right">{i.qty}</Table.Td>
-              <Table.Td ta="right">{points(i.unitPricePaise)}</Table.Td>
-              <Table.Td ta="right">{points(i.lineTotalPaise)}</Table.Td>
+              <Table.Td ta="right">{rupees(i.unitPricePaise)}</Table.Td>
+              <Table.Td ta="right">{rupees(i.lineTotalPaise)}</Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -186,11 +186,11 @@ function OrderBody({ o, onOpen }: { o: OrderDetail; onOpen: (id: string) => void
 function SettleInfo({ o }: { o: OrderDetail }) {
   if (!o.paymentMethod || o.paymentMethod === 'pay_later') return null; // PayLaterInfo shows those
   const state = o.settledAt
-    ? `The shop confirmed it has ${points(o.totalPaise)} (${dateTime(o.settledAt)})`
+    ? `The shop confirmed it has ${rupees(o.totalPaise)} (${dateTime(o.settledAt)})`
     : o.collectedAt
-      ? `${o.deliveryPartner?.name ?? 'The rider'} collected ${points(o.totalPaise)} (${dateTime(o.collectedAt)}) and still has to hand it to the shop`
+      ? `${o.deliveryPartner?.name ?? 'The rider'} collected ${rupees(o.totalPaise)} (${dateTime(o.collectedAt)}) and still has to hand it to the shop`
       : o.paymentMethod === 'on_delivery'
-        ? `The rider collects ${points(o.totalPaise)} at the door for the shop`
+        ? `The rider collects ${rupees(o.totalPaise)} at the door for the shop`
         : 'The retailer and the shop settle this between themselves';
   return (
     <Text size="sm" c={o.collectedAt && !o.settledAt ? 'orange' : 'dimmed'}>
@@ -228,7 +228,7 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
   const setRiderPay = useAction({
     run: () => api.put<OrderDetail>(`/v1/admin/orders/${o.id}/rider-pay`, { riderPayPaise: pay }),
     success: (r: OrderDetail) =>
-      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider points raised. Riders were told again' : 'Rider points updated',
+      r.status === 'packed' && (pay ?? 0) > (o.riderPayPaise ?? 0) ? 'Rider pay raised. Riders were told again' : 'Rider pay updated',
     invalidate,
     onDone: () => setPay(null),
   });
@@ -252,14 +252,14 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
       )}
       {waitingMin !== null && waitingMin >= 10 && !o.attention && (
         <Alert color="orange" title={`No rider has taken it for ${waitingMin} minutes`}>
-          Assign a rider yourself, or raise the rider points to offer it again.
+          Assign a rider yourself, or raise the rider pay to offer it again.
         </Alert>
       )}
       {o.riderPayPaise != null && (
         <Group align="flex-end" gap="sm">
           {payEditable ? (
             <>
-              <PointsInput label="Rider points" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
+              <MoneyInput label="Rider pay" paise={pay ?? o.riderPayPaise} onPaise={(p) => setPay(p ?? 0)} w={160} />
               <Button
                 variant="default"
                 onClick={() => setRiderPay.mutate(undefined)}
@@ -270,7 +270,7 @@ function DeliverySection({ o, invalidate }: { o: OrderDetail; invalidate: string
               </Button>
             </>
           ) : (
-            <Text size="sm">The rider receives {points(o.riderPayPaise)} for this delivery</Text>
+            <Text size="sm">The rider receives {rupees(o.riderPayPaise)} for this delivery</Text>
           )}
         </Group>
       )}
@@ -358,7 +358,7 @@ function Money({ label, paise, bold, dimmed }: { label: string; paise: number; b
         {label}
       </Text>
       <Text size="sm" fw={bold ? 700 : undefined} c={dimmed ? 'dimmed' : undefined} w={120} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
-        {points(paise)}
+        {rupees(paise)}
       </Text>
     </Group>
   );

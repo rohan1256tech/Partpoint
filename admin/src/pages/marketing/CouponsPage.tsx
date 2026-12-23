@@ -5,8 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { Coupon } from '../../api/types';
-import { PercentInput, PointsInput } from '../../components/MoneyInput';
-import { count, date, points } from '../../lib/format';
+import { PercentInput, MoneyInput } from '../../components/MoneyInput';
+import { count, date, rupees } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 import { rowLink } from '../../lib/rowLink';
 import { IconTicket } from '@tabler/icons-react';
@@ -29,9 +29,9 @@ const EMPTY: Draft = {
 };
 
 function describeDiscount(c: Pick<Coupon, 'discountType' | 'discountValue' | 'maxDiscountPaise'>): string {
-  if (c.discountType === 'flat') return `${points(c.discountValue, { decimals: false })} off`;
+  if (c.discountType === 'flat') return `${rupees(c.discountValue, { decimals: false })} off`;
   const pct = `${c.discountValue / 100}% off`;
-  return c.maxDiscountPaise ? `${pct} (up to ${points(c.maxDiscountPaise, { decimals: false })})` : pct;
+  return c.maxDiscountPaise ? `${pct} (up to ${rupees(c.maxDiscountPaise, { decimals: false })})` : pct;
 }
 
 function couponState(c: Coupon, now = new Date()): { label: string; color: string } {
@@ -106,7 +106,7 @@ export function CouponsPage() {
                     {c.code}
                   </Table.Td>
                   <Table.Td>{describeDiscount(c)}</Table.Td>
-                  <Table.Td>{c.minOrderPaise ? points(c.minOrderPaise, { decimals: false }) : '—'}</Table.Td>
+                  <Table.Td>{c.minOrderPaise ? rupees(c.minOrderPaise, { decimals: false }) : '—'}</Table.Td>
                   <Table.Td>
                     {c.startsAt ? date(c.startsAt) : 'Now'} – {c.endsAt ? date(c.endsAt) : 'no end'}
                   </Table.Td>
@@ -150,21 +150,21 @@ export function CouponsPage() {
                 onChange={(v) => setDraft({ ...draft, discountType: v as 'percent' | 'flat', discountValue: v === 'percent' ? 1000 : 10000 })}
                 data={[
                   { value: 'percent', label: 'Percentage' },
-                  { value: 'flat', label: 'Fixed points' },
+                  { value: 'flat', label: 'Fixed amount' },
                 ]}
               />
               <Group grow>
                 {draft.discountType === 'percent' ? (
                   <>
                     <PercentInput label="Discount" required bps={draft.discountValue} onBps={(b) => setDraft({ ...draft, discountValue: b ?? 0 })} />
-                    <PointsInput label="Maximum discount" description="Optional cap" paise={draft.maxDiscountPaise} onPaise={(p) => setDraft({ ...draft, maxDiscountPaise: p })} />
+                    <MoneyInput label="Maximum discount" description="Optional cap" paise={draft.maxDiscountPaise} onPaise={(p) => setDraft({ ...draft, maxDiscountPaise: p })} />
                   </>
                 ) : (
-                  <PointsInput label="Discount" required paise={draft.discountValue} onPaise={(p) => setDraft({ ...draft, discountValue: p ?? 0 })} />
+                  <MoneyInput label="Discount" required paise={draft.discountValue} onPaise={(p) => setDraft({ ...draft, discountValue: p ?? 0 })} />
                 )}
               </Group>
               <Group grow>
-                <PointsInput label="Minimum order" paise={draft.minOrderPaise} onPaise={(p) => setDraft({ ...draft, minOrderPaise: p ?? 0 })} />
+                <MoneyInput label="Minimum order" paise={draft.minOrderPaise} onPaise={(p) => setDraft({ ...draft, minOrderPaise: p ?? 0 })} />
                 <NumberInput
                   label="Total uses"
                   description="Empty = unlimited"

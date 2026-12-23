@@ -5,7 +5,7 @@ import type { Database } from '../../db/index.js';
 import { commissionReceipts, deliveryEarnings, wholesalerPayouts, wholesalerProfiles } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 import { badRequest, notFound } from '../../lib/errors.js';
-import { points } from '../../lib/points.js';
+import { rupees } from '../../lib/money.js';
 import { parse } from '../../lib/validate.js';
 import { currentUser, type Authenticate } from '../../plugins/auth.js';
 
@@ -122,7 +122,7 @@ export class FinanceService {
       if (!balance || input.amountPaise > balance.balancePaise) {
         throw badRequest(
           'PAYOUT_EXCEEDS_BALANCE',
-          `The outstanding balance is ${points(balance?.balancePaise ?? 0)}`,
+          `The outstanding balance is ${rupees(balance?.balancePaise ?? 0)}`,
         );
       }
       const [payout] = await tx
@@ -171,7 +171,7 @@ export class FinanceService {
       const [balance] = await this.wholesalerBalances(wholesalerId, tx);
       if (!balance) throw notFound('WHOLESALER_NOT_FOUND', 'Wholesaler not found');
       if (input.amountPaise > balance.commissionDuePaise) {
-        throw badRequest('RECEIPT_EXCEEDS_DUE', `Only ${points(Math.max(0, balance.commissionDuePaise))} are due`);
+        throw badRequest('RECEIPT_EXCEEDS_DUE', `Only ${rupees(Math.max(0, balance.commissionDuePaise))} are due`);
       }
       const [row] = await tx
         .insert(commissionReceipts)

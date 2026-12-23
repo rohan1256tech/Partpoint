@@ -39,9 +39,9 @@ android {
         if (keystore != null) {
             create("upload") {
                 storeFile = file(keystore)
-                storePassword = providers.environmentVariable("PARTPOINT_KEYSTORE_PASSWORD").orNull
-                keyAlias = providers.environmentVariable("PARTPOINT_KEY_ALIAS").orNull
-                keyPassword = providers.environmentVariable("PARTPOINT_KEY_PASSWORD").orNull
+                storePassword = providers.gradleProperty("partpoint.signing.storePassword").orElse(providers.environmentVariable("PARTPOINT_KEYSTORE_PASSWORD")).orNull
+                keyAlias = providers.gradleProperty("partpoint.signing.keyAlias").orElse(providers.environmentVariable("PARTPOINT_KEY_ALIAS")).orNull
+                keyPassword = providers.gradleProperty("partpoint.signing.keyPassword").orElse(providers.environmentVariable("PARTPOINT_KEY_PASSWORD")).orNull
             }
         }
     }

@@ -8,6 +8,7 @@ import type { Database } from './db/index.js';
 import { AppError } from './lib/errors.js';
 import { createMessaging, type Messaging } from './lib/messaging.js';
 import { createPushSender, type PushSender } from './lib/push.js';
+import { ReplacementsService, replacementRoutes } from './modules/replacements/replacements.js';
 import { createStorage, type Storage } from './lib/storage.js';
 import { adminDeliveryRoutes, deliveryRoutes, pushTokenRoutes } from './modules/delivery/delivery.routes.js';
 import { DeliveryService } from './modules/delivery/delivery.service.js';
@@ -201,6 +202,9 @@ export async function buildApp({ env, db, checks, messaging, storage, push }: Ap
   await app.register(retailerOrderRoutes, { prefix: '/v1/orders', ...shopping });
   await app.register(wholesalerOrderRoutes, { prefix: '/v1/wholesaler/orders', ...shopping });
   await app.register(adminOrderRoutes, { prefix: '/v1/admin', ...shopping });
+  const replacements = new ReplacementsService(db, settings, images, notifications);
+  shopping.orders.replacements = replacements;
+  await app.register(replacementRoutes, { prefix: '/v1', replacements, authenticate });
 
   const fleet = {
     delivery: new DeliveryService(db, settings, env.OTP_SECRET, notifications),

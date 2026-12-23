@@ -1,7 +1,8 @@
-import { and, asc, count, desc, eq, inArray, max, ne, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, max, ne, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
+  orderItems,
   brands,
   categories,
   priceSlabs,
@@ -441,6 +442,27 @@ export class ProductsService {
     return this.detail(await this.row(productId), ADMIN);
   }
 
+  /**
+   * The admin deletes a product. One that was never ordered is removed with its variants and photos;
+   * one in past orders is hidden for good (orders keep pointing at it) and disappears from every list.
+   */
+  async remove(adminId: string, productId: string, ip: string): Promise<{ removed: boolean }> {
+    const p = await this.row(productId);
+    const [used] = await this.db.select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.productId, productId)).limit(1);
+    await this.db.transaction(async (tx) => {
+      if (used) {
+        await tx
+          .update(products)
+          .set({ deletedAt: new Date(), status: 'hidden', statusReason: 'Deleted by the admin' })
+          .where(eq(products.id, productId));
+      } else {
+        await tx.delete(products).where(eq(products.id, productId));
+      }
+      await audit(tx, { actorId: adminId, action: 'product.delete', entity: 'product', entityId: productId, data: { name: p.name, keptForOrders: !!used }, ip });
+    });
+    return { removed: !used };
+  }
+
   // ================================================================ wholesalers: their own shop
 
   async listMine(wholesalerId: string, q: z.infer<typeof myProductsQuery>) {
@@ -618,6 +640,7 @@ export class ProductsService {
     extra: (SQL | undefined)[],
   ): Promise<{ items: ProductSummary[]; nextCursor: string | null }> {
     const filters = extra.filter((f): f is SQL => f !== undefined);
+    filters.push(sql`p.deleted_at IS NULL`); // deleted products are kept only for past orders
     if (q.q) {
       const pattern = `%${escapeLike(q.q)}%`;
       filters.push(sql`(p.name ILIKE ${pattern} OR p.part_number ILIKE ${pattern} OR b.name ILIKE ${pattern}
@@ -779,14 +802,14 @@ export class ProductsService {
   }
 
   private async row(productId: string): Promise<ProductRow> {
-    const [p] = await this.db.select().from(products).where(eq(products.id, productId));
+    const [p] = await this.db.select().from(products).where(and(eq(products.id, productId), isNull(products.deletedAt)));
     if (!p) throw notFound('PRODUCT_NOT_FOUND', 'Product not found');
     return p;
   }
 
   /** The wholesaler's own product; anyone else's looks missing. */
   private async ownRow(db: Database | Tx, wholesalerId: string, productId: string, lock = false): Promise<ProductRow> {
-    const q = db.select().from(products).where(and(eq(products.id, productId), eq(products.wholesalerId, wholesalerId)));
+    const q = db.select().from(products).where(and(eq(products.id, productId), eq(products.wholesalerId, wholesalerId), isNull(products.deletedAt)));
     const [p] = lock ? await q.for('update') : await q;
     if (!p) throw notFound('PRODUCT_NOT_FOUND', 'Product not found');
     return p;

@@ -1,7 +1,7 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, count, eq, isNull } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database } from '../../db/index.js';
-import { brands, categories } from '../../db/schema.js';
+import { brands, categories, products } from '../../db/schema.js';
 import { audit } from '../../lib/audit.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import type { Storage } from '../../lib/storage.js';
@@ -44,7 +44,7 @@ export class TaxonomyService {
   private async load() {
     if (this.cache && Date.now() - this.cache.at < CACHE_TTL_MS) return this.cache;
     const [cats, brandRows] = await Promise.all([
-      this.db.select().from(categories).where(eq(categories.isActive, true)).orderBy(asc(categories.sortOrder), asc(categories.name)),
+      this.db.select().from(categories).where(and(eq(categories.isActive, true), isNull(categories.deletedAt))).orderBy(asc(categories.sortOrder), asc(categories.name)),
       this.db.select().from(brands).where(eq(brands.isActive, true)).orderBy(asc(brands.name)),
     ]);
     const node = (c: CategoryRow): CategoryNode => ({
@@ -84,7 +84,7 @@ export class TaxonomyService {
 
   /** Every category, active or not, with a viewable image URL for the admin panel. */
   async listAllCategories(): Promise<(CategoryRow & { imageUrl: string | null })[]> {
-    const rows = await this.db.select().from(categories).orderBy(asc(categories.sortOrder), asc(categories.name));
+    const rows = await this.db.select().from(categories).where(isNull(categories.deletedAt)).orderBy(asc(categories.sortOrder), asc(categories.name));
     return rows.map((c) => ({ ...c, imageUrl: c.imageKey ? this.storage.publicUrl(c.imageKey) : null }));
   }
 
@@ -169,6 +169,48 @@ export class TaxonomyService {
     if (!row) throw notFound('BRAND_NOT_FOUND', 'Brand not found');
     await audit(this.db, { actorId: adminId, action: 'brand.update', entity: 'brand', entityId: id, data: input, ip });
     return row;
+  }
+
+  /**
+   * A category can go once nothing live uses it: no subcategories and no products (move or delete
+   * those first). If deleted products still point at it, it is hidden for good instead of removed.
+   */
+  async deleteCategory(adminId: string, id: string, ip: string): Promise<void> {
+    const [c] = await this.db.select().from(categories).where(and(eq(categories.id, id), isNull(categories.deletedAt)));
+    if (!c) throw notFound('CATEGORY_NOT_FOUND', 'Category not found');
+    const [kids] = await this.db
+      .select({ n: count() })
+      .from(categories)
+      .where(and(eq(categories.parentId, id), isNull(categories.deletedAt)));
+    if (kids && kids.n > 0) throw conflict('CATEGORY_HAS_CHILDREN', `Delete or move its ${kids.n} subcategories first`);
+    const [live] = await this.db
+      .select({ n: count() })
+      .from(products)
+      .where(and(eq(products.categoryId, id), isNull(products.deletedAt)));
+    if (live && live.n > 0) throw conflict('CATEGORY_HAS_PRODUCTS', `Move or delete its ${live.n} products first`);
+    const [kept] = await this.db.select({ n: count() }).from(products).where(eq(products.categoryId, id));
+    const [oldKids] = await this.db.select({ n: count() }).from(categories).where(eq(categories.parentId, id));
+    await this.db.transaction(async (tx) => {
+      if ((kept?.n ?? 0) > 0 || (oldKids?.n ?? 0) > 0) {
+        await tx.update(categories).set({ deletedAt: new Date(), isActive: false, slug: `${c.slug}-deleted-${id.slice(0, 8)}` }).where(eq(categories.id, id));
+      } else {
+        await tx.delete(categories).where(eq(categories.id, id));
+      }
+      await audit(tx, { actorId: adminId, action: 'category.delete', entity: 'category', entityId: id, data: { name: c.name }, ip });
+    });
+    this.invalidate();
+  }
+
+  /** Products keep working without a brand, so deleting one simply clears it from them. */
+  async deleteBrand(adminId: string, id: string, ip: string): Promise<void> {
+    const [b] = await this.db.select().from(brands).where(eq(brands.id, id));
+    if (!b) throw notFound('BRAND_NOT_FOUND', 'Brand not found');
+    await this.db.transaction(async (tx) => {
+      await tx.update(products).set({ brandId: null }).where(eq(products.brandId, id));
+      await tx.delete(brands).where(eq(brands.id, id));
+      await audit(tx, { actorId: adminId, action: 'brand.delete', entity: 'brand', entityId: id, data: { name: b.name }, ip });
+    });
+    this.invalidate();
   }
 
   /** Two levels only: a parent must itself be top-level, and not the category being edited. */

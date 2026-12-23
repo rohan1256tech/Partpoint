@@ -8,7 +8,7 @@ import { api, errorMessage } from '../../api/client';
 import type { Category, Page, ProductStatus, ProductSummary, UserListItem } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { Thumb } from '../../components/Thumb';
-import { count, humanize, points } from '../../lib/format';
+import { count, humanize, rupees } from '../../lib/format';
 import { rowLink } from '../../lib/rowLink';
 import { ProductEditor } from './ProductEditor';
 
@@ -133,7 +133,7 @@ export function ProductsPage() {
               <Table.Th>Product</Table.Th>
               <Table.Th>Shop</Table.Th>
               <Table.Th>Category</Table.Th>
-              <Table.Th ta="right">Points from</Table.Th>
+              <Table.Th ta="right">Price from</Table.Th>
               <Table.Th ta="right">In stock</Table.Th>
               <Table.Th>Status</Table.Th>
             </Table.Tr>
@@ -160,7 +160,7 @@ export function ProductsPage() {
                 <Table.Td>
                   <Text size="sm">{p.categoryName}</Text>
                 </Table.Td>
-                <Table.Td ta="right">{p.minPricePaise !== null ? points(p.minPricePaise) : '—'}</Table.Td>
+                <Table.Td ta="right">{p.minPricePaise !== null ? rupees(p.minPricePaise) : '—'}</Table.Td>
                 <Table.Td ta="right" c={p.totalStock === 0 ? 'red' : undefined}>
                   {p.totalStock === 0 ? 'Out of stock' : count(p.totalStock)}
                 </Table.Td>

@@ -127,6 +127,13 @@
       "when": 1797831410342,
       "tag": "0017_drop_supplier_offers",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798052683830,
+      "tag": "0018_replacements_deletes",
+      "breakpoints": true
     }
   ]
 }

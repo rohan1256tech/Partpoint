@@ -90,7 +90,7 @@ import `in`.partpoint.core.ui.ErrorState
 import `in`.partpoint.core.ui.LoadingScreen
 import `in`.partpoint.core.ui.SavingGreen
 import `in`.partpoint.core.ui.dateTime
-import `in`.partpoint.core.ui.points
+import `in`.partpoint.core.ui.rupees
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
@@ -109,6 +109,7 @@ import kotlin.reflect.KClass
 /** Adds a product, or edits the one with [id]. */
 @Serializable data class ProductFormRoute(val id: String? = null)
 @Serializable data object StockRequests
+@Serializable data object SellerReplacements
 
 private data class SellerTabItem(val route: Any, val type: KClass<*>, val label: String, val icon: ImageVector, val selected: ImageVector)
 
@@ -145,7 +146,8 @@ fun SellerApp(me: Me) {
         },
     ) { padding ->
         NavHost(nav, startDestination = SellerOrdersTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
-            composable<SellerOrdersTab> { SellerOrdersScreen(onOrder = { nav.navigate(SellerOrder(it)) }) }
+            composable<SellerOrdersTab> { SellerOrdersScreen(onOrder = { nav.navigate(SellerOrder(it)) }, onReplacements = { nav.navigate(SellerReplacements) }) }
+            composable<SellerReplacements> { SellerReplacementsScreen(onBack = { nav.popBackStack() }, onOrder = { nav.navigate(SellerOrder(it)) }) }
             composable<ProductsTab> {
                 SellerProductsScreen(onProduct = { nav.navigate(SellerProduct(it)) }, onAdd = { nav.navigate(ProductFormRoute()) }, onRequests = { nav.navigate(StockRequests) })
             }
@@ -214,7 +216,7 @@ fun SettlementsScreen(onPayLater: () -> Unit, onOrder: (String) -> Unit, vm: Set
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     StatusHero(
                         eyebrow = "Still to reach you",
-                        title = points(finance.toReceive.sumOf { it.amountPaise }),
+                        title = rupees(finance.toReceive.sumOf { it.amountPaise }),
                         subtitle = if (finance.toReceive.isEmpty()) "Everything delivered so far is settled." else "From ${finance.toReceive.size} delivered order${if (finance.toReceive.size == 1) "" else "s"}. Mark each one when you have it.",
                     )
                     if (finance.toReceive.isNotEmpty()) {
@@ -224,7 +226,7 @@ fun SettlementsScreen(onPayLater: () -> Unit, onOrder: (String) -> Unit, vm: Set
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row {
                                         Text(r.retailer, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        Text(points(r.amountPaise), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text(rupees(r.amountPaise), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     }
                                     Text(
                                         (if (r.rider != null) "With delivery partner ${r.rider}" else "Directly from the retailer") + " · delivered ${dateTime(r.deliveredAt)}",
@@ -243,17 +245,17 @@ fun SettlementsScreen(onPayLater: () -> Unit, onOrder: (String) -> Unit, vm: Set
                     MenuCard { MenuRow(Icons.Outlined.Schedule, "Settle Later orders", "What is settled, due and overdue", onPayLater) }
 
                     SectionCard(title = "Rabzo's share", icon = Icons.Outlined.Receipt) {
-                        BillRow("Rabzo share and delivery", points(b.commissionOwedPaise))
-                        BillRow("You have sent", points(b.commissionReceivedPaise), valueColor = SavingGreen)
+                        BillRow("Rabzo share and delivery", rupees(b.commissionOwedPaise))
+                        BillRow("You have sent", rupees(b.commissionReceivedPaise), valueColor = SavingGreen)
                         CardDivider()
-                        BillRow("Due to Rabzo", points(b.commissionDuePaise), emphasis = true)
-                        finance.receipts.take(5).forEach { r -> BillRow("Received ${dateTime(r.receivedAt)}", points(r.amountPaise)) }
+                        BillRow("Due to Rabzo", rupees(b.commissionDuePaise), emphasis = true)
+                        finance.receipts.take(5).forEach { r -> BillRow("Received ${dateTime(r.receivedAt)}", rupees(r.amountPaise)) }
                     }
 
                     Text("$label so far", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("Delivered orders", month.deliveredOrders.toString(), Modifier.weight(1f))
-                        Tile("Your points", points(month.netPaise), Modifier.weight(1f))
+                        Tile("Your earnings", rupees(month.netPaise), Modifier.weight(1f))
                     }
                     if (month.products.isNotEmpty()) {
                         SectionCard(title = "Top sellers this month") {
@@ -267,10 +269,10 @@ fun SettlementsScreen(onPayLater: () -> Unit, onOrder: (String) -> Unit, vm: Set
                     // Only shops with orders from before direct ordering ever see this.
                     if (b.owedPaise > 0) {
                         SectionCard(title = "Earlier orders through Rabzo", icon = Icons.Outlined.Schedule) {
-                            BillRow("Your goods", points(b.owedPaise))
-                            BillRow("Sent to you", points(b.paidPaise), valueColor = SavingGreen)
+                            BillRow("Your goods", rupees(b.owedPaise))
+                            BillRow("Sent to you", rupees(b.paidPaise), valueColor = SavingGreen)
                             CardDivider()
-                            BillRow("Still to come", points(b.balancePaise), emphasis = true)
+                            BillRow("Still to come", rupees(b.balancePaise), emphasis = true)
                         }
                     }
                 }
@@ -280,7 +282,7 @@ fun SettlementsScreen(onPayLater: () -> Unit, onOrder: (String) -> Unit, vm: Set
     confirming?.let { r ->
         AlertDialog(
             onDismissRequest = { confirming = null },
-            title = { Text("Received ${points(r.amountPaise)}?") },
+            title = { Text("Received ${rupees(r.amountPaise)}?") },
             text = { Text("Confirm only when you have it from ${r.rider ?: r.retailer}. This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = {

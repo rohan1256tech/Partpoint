@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api/client';
 import type { AttentionList, OrderStatus, OrderSummary, Page, UserListItem } from '../../api/types';
-import { count, dateTime, points } from '../../lib/format';
+import { count, dateTime, rupees } from '../../lib/format';
 import { OrderDrawer } from './OrderDrawer';
 import { OrderStatusBadge } from './OrderStatusBadge';
 import { useAttention } from '../../lib/attention';
@@ -197,7 +197,7 @@ export function OrdersPage() {
                 <Table.Td>{o.retailer.shopName}</Table.Td>
                 <Table.Td c={o.wholesaler ? undefined : 'dimmed'}>{o.wholesaler?.businessName ?? '—'}</Table.Td>
                 <Table.Td ta="right">{count(o.itemCount)}</Table.Td>
-                <Table.Td ta="right">{points(o.totalPaise)}</Table.Td>
+                <Table.Td ta="right">{rupees(o.totalPaise)}</Table.Td>
                 <Table.Td>
                   <OrderStatusBadge status={o.status} />
                 </Table.Td>

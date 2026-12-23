@@ -153,7 +153,7 @@ fun RetailerApp(me: Me, shell: RetailerShellViewModel = hiltViewModel()) {
                 val p = e.toRoute<Placed>()
                 OrderPlacedScreen(p.number, p.total, p.shop, onViewOrder = { nav.navigate(Order(p.id)) { popUpTo<Placed> { inclusive = true } } }, onContinue = { nav.switchTab(HomeTab) })
             }
-            composable<Order> { OrderDetailScreen(onBack = { nav.popBackStack() }, onProduct = openProduct, onShop = openShop) }
+            composable<Order> { OrderDetailScreen(onBack = { nav.popBackStack() }, onProduct = openProduct, onShop = openShop, onOrder = { nav.navigate(Order(it)) }) }
             composable<PayLater> { PayLaterScreen(onBack = { nav.popBackStack() }, onOrder = { nav.navigate(Order(it)) }) }
             composable<Addresses> { AddressesScreen(onBack = { nav.popBackStack() }) }
             composable<Wishlist> { WishlistScreen(onBack = { nav.popBackStack() }, onProduct = openProduct) }

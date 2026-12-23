@@ -25,7 +25,7 @@ import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { CreditAccount, CreditPayment, Page, PayLaterBill, PayLaterTotals, UserListItem, PlatformSettings } from '../../api/types';
 import { PayLaterBadge } from '../orders/PayLaterInfo';
-import { date, dateTime, humanize, istToday, points } from '../../lib/format';
+import { date, dateTime, humanize, istToday, rupees } from '../../lib/format';
 import { useAction } from '../../lib/mutations';
 
 const REFRESH = [['pay-later'], ['orders'], ['order']];
@@ -39,7 +39,7 @@ function Total({ label, paise, color }: { label: string; paise: number; color?: 
         {label}
       </Text>
       <Text fz={26} fw={800} c={paise > 0 ? color : undefined}>
-        {points(paise)}
+        {rupees(paise)}
       </Text>
     </Paper>
   );
@@ -47,7 +47,7 @@ function Total({ label, paise, color }: { label: string; paise: number; color?: 
 
 /**
  * Which retailers and shops are paired. A paired retailer can settle on delivery through the rider and,
- * when a limit is set, settle later. The points are owed to the shop, not to Rabzo.
+ * when a limit is set, settle later. The money is owed to the shop, not to Rabzo.
  */
 export function PayLaterPage() {
   const [tab, setTab] = useState<'bills' | 'accounts'>('accounts');
@@ -126,7 +126,7 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
                 ) : (
                   <>
                 <Text size="sm">
-                  {points(a.usedPaise)} of {points(a.creditLimitPaise)}
+                  {rupees(a.usedPaise)} of {rupees(a.creditLimitPaise)}
                 </Text>
                 <Progress
                   size="sm"
@@ -138,7 +138,7 @@ function Accounts({ items, onEdit }: { items: CreditAccount[]; onEdit: (a: Credi
                 )}
               </Table.Td>
               <Table.Td ta="right" c={a.overduePaise > 0 ? 'red' : 'dimmed'}>
-                {points(a.overduePaise)}
+                {rupees(a.overduePaise)}
               </Table.Td>
               <Table.Td>{a.dueDays}</Table.Td>
               <Table.Td>
@@ -219,11 +219,11 @@ function AccountModal({ account, onClose }: { account: CreditAccount | null; onC
         )}
         <Switch
           label="Settle on delivery"
-          description="The rider collects the points at the door and hands them to the shop."
+          description="The rider collects the money at the door and hands them to the shop."
           checked={onDelivery}
           onChange={(e) => setOnDelivery(e.currentTarget.checked)}
         />
-        <NumberInput label="Settle Later limit" description="The most this retailer can owe the shop at one time. 0 = no settling later." suffix=" points" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
+        <NumberInput label="Settle Later limit" description="The most this retailer can owe the shop at one time. 0 = no settling later." prefix="₹" min={0} max={10_000_000} decimalScale={2} thousandSeparator="," thousandsGroupStyle="lakh" value={limit} onChange={setLimit} />
         <NumberInput
           label="Days to settle after delivery"
           description="For new orders. Existing orders keep their dates."
@@ -309,9 +309,9 @@ function Bills({ accounts }: { accounts: CreditAccount[] }) {
                   </Table.Td>
                   <Table.Td>{b.retailer.shopName}</Table.Td>
                   <Table.Td>{b.wholesaler?.businessName ?? '—'}</Table.Td>
-                  <Table.Td ta="right">{points(b.totalPaise)}</Table.Td>
+                  <Table.Td ta="right">{rupees(b.totalPaise)}</Table.Td>
                   <Table.Td ta="right" fw={600}>
-                    {points(b.remainingPaise)}
+                    {rupees(b.remainingPaise)}
                   </Table.Td>
                   <Table.Td>{b.dueAt ? date(b.dueAt) : `${b.dueDays} days after delivery`}</Table.Td>
                   <Table.Td>
@@ -384,7 +384,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
         <Group>
           <PayLaterBadge state={bill.state} />
           <Text size="sm">
-            {points(bill.paidPaise)} settled of {points(bill.totalPaise)}. <b>{points(bill.remainingPaise)} left.</b>
+            {rupees(bill.paidPaise)} settled of {rupees(bill.totalPaise)}. <b>{rupees(bill.remainingPaise)} left.</b>
           </Text>
         </Group>
 
@@ -394,7 +394,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
             <Group justify="space-between">
               <div>
                 <Text fw={600} td={p.voidedAt ? 'line-through' : undefined}>
-                  {points(p.amountPaise)} · {methodLabel(p.method)}
+                  {rupees(p.amountPaise)} · {methodLabel(p.method)}
                 </Text>
                 <Text size="xs" c="dimmed">
                   {dateTime(p.paidAt)}
@@ -432,7 +432,7 @@ function PaymentsModal({ bill, onChange, onClose }: { bill: PayLaterBill; onChan
             <Group grow>
               <NumberInput
                 label="Received by the shop"
-                suffix=" points"
+                prefix="₹"
                 min={0}
                 decimalScale={2}
                 thousandSeparator=","

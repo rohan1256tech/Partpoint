@@ -18,16 +18,16 @@ private fun groupIndian(n: Long): String {
     return "$rest,$last3"
 }
 
-/** Paise → "1,23,456.50" as a bare number of points; whole points drop the ".00". */
-fun pointsNumber(paise: Long): String {
+/** Paise → "1,23,456.50" as a bare number of rupees; whole rupees drop the ".00". */
+fun rupeesNumber(paise: Long): String {
     val sign = if (paise < 0) "−" else ""
     val abs = kotlin.math.abs(paise)
     val p = abs % 100
     return sign + groupIndian(abs / 100) + if (p != 0L) ".%02d".format(p) else ""
 }
 
-/** Amounts are shown to people as points; one point is 100 paise in the data. */
-fun points(paise: Long): String = pointsNumber(paise) + if (paise == 100L) " point" else " points"
+/** Paise → "₹1,23,456.50" (Indian grouping); whole rupees drop the ".00". */
+fun rupees(paise: Long): String = if (paise < 0) "−₹" + rupeesNumber(-paise) else "₹" + rupeesNumber(paise)
 
 /** "3.2 km away"; under a kilometre in metres. */
 fun distance(km: Double): String = if (km < 1) "${((km * 100).toInt() * 10).coerceAtLeast(10)} m" else "%.1f km".format(km)
@@ -40,7 +40,7 @@ fun date(iso: String): String = runCatching { DATE.format(Instant.parse(iso).atZ
 /** "out_for_delivery" → "Out for delivery". */
 fun humanize(code: String): String = code.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
-/** Percentage saved against the list points, or null when there is no saving. */
+/** Percentage saved against the list price, or null when there is no saving. */
 fun discountPercent(mrpPaise: Long?, pricePaise: Long?): Int? {
     if (mrpPaise == null || pricePaise == null || mrpPaise <= 0 || pricePaise >= mrpPaise) return null
     return (((mrpPaise - pricePaise) * 100) / mrpPaise).toInt().takeIf { it >= 1 }
